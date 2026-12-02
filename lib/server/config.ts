@@ -5,20 +5,31 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 /** Environment shape read by the config loaders (process.env or a test override). */
 export type Env = Record<string, string | undefined>;
 
-export type AiProviderName = 'gemini' | 'openai' | 'off';
+export type AiProviderName = 'gemini' | 'off';
 
 export interface Config {
   host: string;
   port: number;
   dataDir: string;
+  /** Postgres connection string (Neon). Empty: embedded PGlite under dataDir, for local dev only. */
+  databaseUrl: string;
   publicBaseUrl: string;
   hmacSecret: string;
   tekionWebhookSecret: string;
-  channelWebhookSecret: string;
   authTestBypass: boolean;
   devTools: boolean;
+  /**
+   * Public demo mode (DEMO_PUBLIC=1): an explicit, owner-accepted exception for a synthetic-data demo. Allows a public
+   * bind without staff login, demo identities and the customer pages, behind the host's TLS. See docs/SECURITY.md.
+   */
+  demoPublic: boolean;
+  /** Take the client IP from the first X-Forwarded-For hop (only behind a trusted proxy such as Render's). */
+  trustProxy: boolean;
   oidc: { issuer: string; audience: string; jwksUrl: string };
   ai: AiConfig;
+  email: EmailConfig;
+  /** DMS write-back target (Mock Tekion DMS in the demo). Empty url: jobs wait in dms_outbox. */
+  dms: { url: string; secret: string };
   recallMode: 'live' | 'mock';
   limits: { jsonBytes: number; imageBytes: number; audioBytes: number };
   quietHours: { startHour: number; endHour: number };
@@ -32,11 +43,34 @@ export interface AiConfig {
   provider: AiProviderName;
   timeoutMs: number;
   gemini: { apiKey: string; model: string; embedModel: string; baseUrl: string };
-  openai: { apiKey: string; model: string; audioModel: string; embedModel: string; baseUrl: string };
+}
+
+/** preview: render and record only (default). smtp: deliver through an SMTP account (e.g. Gmail + app password). */
+export interface EmailConfig {
+  mode: 'preview' | 'smtp';
+  smtp: { host: string; port: number; user: string; pass: string; from: string };
+}
+
+export function loadEmailConfig(env: Env): EmailConfig {
+  const mode = (env.EMAIL_MODE ?? 'preview').trim().toLowerCase();
+  if (mode !== 'preview' && mode !== 'smtp') throw new Error(`EMAIL_MODE must be preview or smtp (got "${mode}")`);
+  const smtp = {
+    host: env.SMTP_HOST ?? 'smtp.gmail.com', port: Number(env.SMTP_PORT ?? 587),
+    user: env.SMTP_USER ?? '', pass: env.SMTP_PASS ?? '', from: env.EMAIL_FROM ?? env.SMTP_USER ?? '',
+  };
+  if (mode === 'smtp' && (!smtp.user || !smtp.pass || !smtp.from)) throw new Error('EMAIL_MODE=smtp requires SMTP_USER, SMTP_PASS and EMAIL_FROM in .env');
+  return { mode, smtp };
+}
+
+export function loadDmsConfig(env: Env): { url: string; secret: string } {
+  const url = (env.DMS_WRITEBACK_URL ?? '').trim();
+  const secret = env.DMS_WRITEBACK_SECRET ?? '';
+  if (url && !/^https?:\/\//.test(url)) throw new Error('DMS_WRITEBACK_URL must be an http(s) URL');
+  if (url && secret.length < 32) throw new Error('DMS_WRITEBACK_URL requires DMS_WRITEBACK_SECRET (32+ chars) in .env');
+  return { url, secret };
 }
 
 export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-export const OPENAI_BASE = 'https://api.openai.com/v1';
 
 /** Minimal .env reader (no dotenv dependency). Existing env vars win. */
 export function loadEnvFile(path: string): void {
@@ -60,12 +94,10 @@ function required(env: Env, name: string): string {
 
 export function loadAiConfig(env: Env): AiConfig {
   const raw = (env.AI_PROVIDER ?? 'off').trim().toLowerCase();
-  if (raw !== 'gemini' && raw !== 'openai' && raw !== 'off') throw new Error(`AI_PROVIDER must be gemini, openai or off (got "${raw}")`);
+  if (raw !== 'gemini' && raw !== 'off') throw new Error(`AI_PROVIDER must be gemini or off (got "${raw}")`);
   const provider = raw as AiProviderName;
   const geminiKey = env.GEMINI_API_KEY ?? '';
-  const openaiKey = env.OPENAI_API_KEY ?? '';
   if (provider === 'gemini' && !geminiKey) throw new Error('AI_PROVIDER=gemini requires GEMINI_API_KEY in .env');
-  if (provider === 'openai' && !openaiKey) throw new Error('AI_PROVIDER=openai requires OPENAI_API_KEY in .env');
   return {
     provider,
     timeoutMs: Number(env.AI_TIMEOUT_MS ?? 30_000),
@@ -76,14 +108,6 @@ export function loadAiConfig(env: Env): AiConfig {
       embedModel: env.GEMINI_EMBED_MODEL ?? 'gemini-embedding-001',
       baseUrl: GEMINI_BASE,
     },
-    openai: {
-      apiKey: openaiKey,
-      model: env.OPENAI_MODEL ?? 'gpt-4o-mini',
-      // Audio-input chat model: hears the sound itself (squeal vs grind), not just speech.
-      audioModel: env.OPENAI_AUDIO_MODEL ?? 'gpt-4o-audio-preview',
-      embedModel: env.OPENAI_EMBED_MODEL ?? 'text-embedding-3-small',
-      baseUrl: OPENAI_BASE,
-    },
   };
 }
 
@@ -91,23 +115,32 @@ export function loadConfig(env: Env = process.env): Config {
   const host = env.HOST ?? '127.0.0.1';
   const bypass = env.AUTH_TEST_BYPASS === '1';
   const issuer = env.OIDC_ISSUER ?? '';
-  // Non-loopback binds are only allowed with real OIDC and no test bypass (builder-security: never stub + 0.0.0.0).
-  if (!LOOPBACK.has(host) && (bypass || !issuer || env.ALLOW_NON_LOOPBACK !== '1')) {
-    throw new Error(`Refusing to bind ${host}. Loopback only unless ALLOW_NON_LOOPBACK=1 with OIDC_ISSUER set and AUTH_TEST_BYPASS unset.`);
+  const demoPublic = env.DEMO_PUBLIC === '1';
+  // Non-loopback binds need real OIDC with no test bypass, or the explicit public demo mode (owner-accepted, synthetic
+  // data only, hosted behind TLS with a persistent Postgres).
+  const secured = !bypass && !!issuer && env.ALLOW_NON_LOOPBACK === '1';
+  if (!LOOPBACK.has(host) && !secured && !demoPublic) {
+    throw new Error(`Refusing to bind ${host}. Loopback only, unless ALLOW_NON_LOOPBACK=1 with OIDC_ISSUER set and AUTH_TEST_BYPASS unset, or DEMO_PUBLIC=1 for the synthetic public demo.`);
   }
+  if (demoPublic && !env.DATABASE_URL) throw new Error('DEMO_PUBLIC=1 requires DATABASE_URL (a persistent Postgres such as Neon).');
   const jwksUrl = env.OIDC_JWKS_URL ?? (issuer ? `${issuer.replace(/\/$/, '')}/protocol/openid-connect/certs` : '');
   return {
     host,
     port: Number(env.PORT ?? 8787),
     dataDir: env.DATA_DIR ?? 'data',
-    publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://${host.includes(':') ? `[${host}]` : host}:${Number(env.PORT ?? 8787)}`,
+    databaseUrl: env.DATABASE_URL ?? '',
+    // Render sets RENDER_EXTERNAL_URL (https) for web services; local runs use the bind address.
+    publicBaseUrl: env.PUBLIC_BASE_URL || env.RENDER_EXTERNAL_URL || `http://${host.includes(':') ? `[${host}]` : host}:${Number(env.PORT ?? 8787)}`,
     hmacSecret: required(env, 'HMAC_SECRET'),
     tekionWebhookSecret: required(env, 'TEKION_WEBHOOK_SECRET'),
-    channelWebhookSecret: required(env, 'CHANNEL_WEBHOOK_SECRET'),
     authTestBypass: bypass,
     devTools: env.DEV_TOOLS === '1' && bypass,
+    demoPublic,
+    trustProxy: env.TRUST_PROXY === '1',
     oidc: { issuer, audience: env.OIDC_AUDIENCE ?? '', jwksUrl },
     ai: loadAiConfig(env),
+    email: loadEmailConfig(env),
+    dms: loadDmsConfig(env),
     recallMode: env.RECALL_MODE === 'live' ? 'live' : 'mock',
     limits: { jsonBytes: 1_000_000, imageBytes: 15 * 1024 * 1024, audioBytes: 10 * 1024 * 1024 },
     quietHours: { startHour: 8, endHour: 21 },

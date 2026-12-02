@@ -3,12 +3,13 @@
  * a scripted ModelProvider. The fake embedding is a hashed bag of words, so it exercises the vector-store plumbing with
  * stable, explainable similarities. It does not measure retrieval quality; a real vendor embedding does that.
  */
+import { EMBED_DIM } from '../lib/server/schema.ts';
 import type { JsonRequest, MediaPart, ModelProvider } from '../lib/server/providers.ts';
 
 export type Scripted = unknown | Error | ((req: JsonRequest) => unknown);
 
 export class ScriptedModel implements ModelProvider {
-  readonly name: 'gemini' | 'openai';
+  readonly name: 'gemini';
   readonly textModel = 'fake-text';
   readonly embedModel: string;
   readonly calls: JsonRequest[] = [];
@@ -16,11 +17,11 @@ export class ScriptedModel implements ModelProvider {
   private readonly script: Scripted[];
   private readonly dim: number;
 
-  constructor(script: Scripted[] = [], opts: { name?: 'gemini' | 'openai'; embedModel?: string; dim?: number } = {}) {
+  constructor(script: Scripted[] = [], opts: { name?: 'gemini'; embedModel?: string; dim?: number } = {}) {
     this.script = [...script];
     this.name = opts.name ?? 'gemini';
     this.embedModel = opts.embedModel ?? 'fake-embed';
-    this.dim = opts.dim ?? 512;
+    this.dim = opts.dim ?? EMBED_DIM;
   }
 
   async generateJson(req: JsonRequest): Promise<unknown> {

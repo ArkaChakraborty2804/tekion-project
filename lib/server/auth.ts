@@ -117,13 +117,13 @@ export async function authenticate(deps: AuthDeps, headers: Record<string, strin
     }
   }
   if (!sub) return null;
-  const row = get<{ id: string; name: string; tenant_id: string; role: Role; rooftop_ids: string }>(deps.db,
+  const row = await get<{ id: string; name: string; tenant_id: string; role: Role; rooftop_ids: string }>(deps.db,
     'SELECT id, name, tenant_id, role, rooftop_ids FROM users WHERE sub = ?', sub);
   if (!row) return null; // authenticated but not provisioned: deny
   return { id: row.id, name: row.name, tenantId: row.tenant_id, role: row.role, rooftopIds: JSON.parse(row.rooftop_ids) };
 }
 
-export function listDevUsers(db: Db): Array<{ sub: string; name: string; role: Role }> {
+export function listDevUsers(db: Db): Promise<Array<{ sub: string; name: string; role: Role }>> {
   return all<{ sub: string; name: string; role: Role }>(db, 'SELECT sub, name, role FROM users ORDER BY name');
 }
 

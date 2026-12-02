@@ -8,7 +8,7 @@ import { Card, Empty, KeyValues, Loading, OPP_LABEL, PageTitle, Pill, Segmented,
 type Item = Record<string, any>;
 type Filter = 'all' | 'service' | 'winback' | 'followup' | 'offers' | 'review';
 const FILTER_TYPES: Record<Exclude<Filter, 'all'>, string[]> = {
-  service: ['D1'], winback: ['D1_WINBACK'], followup: ['D2_FOLLOWUP'], offers: ['D4', 'D5', 'D6'], review: ['D7'],
+  service: ['D0_WELCOME', 'D1', 'D2_RECALL'], winback: ['D1_WINBACK'], followup: ['D2_FOLLOWUP'], offers: ['D4', 'D5', 'D6', 'D6_EQUITY'], review: ['D7'],
 };
 
 function factsOf(it: Item): Record<string, any> {
@@ -91,7 +91,7 @@ function QueueCard({ it }: { it: Item }) {
   return (
     <Card as="article" className="overflow-hidden">
       <div className="grid grid-cols-1 md:grid-cols-12">
-        <div className="md:col-span-3 relative min-h-[150px] bg-[#0B0F17]">
+        <div className="md:col-span-3 relative min-h-[150px] bg-[#14181F]">
           <VehicleImage make={it.make} model={it.model} className="absolute inset-0 w-full h-full object-cover" />
           <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white">
             <p className="text-sm font-semibold font-display">{it.year} {it.make} {it.model}</p>
@@ -113,9 +113,9 @@ function QueueCard({ it }: { it: Item }) {
           </p>
           <Facts f={f} />
 
-          <div className="rounded-xl bg-slate-50 dark:bg-[#0A0F19] border border-slate-100 dark:border-white/5 p-4">
+          <div className="rounded-xl bg-slate-50 dark:bg-[#0A0C10] border border-slate-100 dark:border-white/5 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400"><MessageSquare className="w-3.5 h-3.5" />SMS the customer would receive</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400"><MessageSquare className="w-3.5 h-3.5" />Email + in-app notification the customer would receive</span>
               {it.sendPlan ? (
                 <Pill tone={it.sendPlan.held ? 'amber' : 'emerald'} title="Quiet hours 08:00-21:00 customer-local hold the send; they never block approval.">
                   <Clock className="w-3 h-3" />{it.sendPlan.held ? `Customer time ${it.sendPlan.localNow} · sends ${it.sendPlan.localSendAt}` : `Customer time ${it.sendPlan.localNow} · sends now`}
@@ -125,7 +125,8 @@ function QueueCard({ it }: { it: Item }) {
             {editing ? (
               <textarea aria-label="Edit draft" rows={3} value={draft} onChange={(e) => setDraft(e.target.value)} className={textarea} />
             ) : (
-              <p className="max-w-xl rounded-2xl rounded-tl-sm bg-blue-600 text-white text-xs leading-relaxed px-4 py-3 whitespace-pre-wrap">{it.draft ?? '(no draft)'}</p>
+              <EmailPreview dealer={it.rooftop_name} subject={subjectFor(it)} body={it.draft ?? '(no draft)'} safety={it.purpose === 'safety_recall'}
+                cta={['D1', 'D1_WINBACK', 'D2_FOLLOWUP', 'D2_RECALL'].includes(it.type) ? 'Book a time' : 'Open your Digital Garage'} />
             )}
           </div>
 
@@ -143,7 +144,7 @@ function QueueCard({ it }: { it: Item }) {
                   <button type="button" className={btn.secondary} onClick={() => setEditing(true)}>Edit</button>
                   <button type="button" disabled={busy} className={btn.secondary} onClick={act('snooze', { months: 3 })}>Snooze 3 mo</button>
                   <select aria-label="Reject reason" value={reason} onChange={(e) => setReason(e.target.value)}
-                    className="h-8 px-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141B29] text-xs">
+                    className="h-8 px-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1D232F] text-xs">
                     {(config?.rejectCodes ?? []).map((c) => <option key={c} value={c}>{c.replace('_', ' ')}</option>)}
                   </select>
                   <button type="button" disabled={busy} className={btn.danger} onClick={act('reject', { reasonCode: reason })}>Reject</button>
@@ -182,6 +183,28 @@ export default function Queue() {
         ]} />} />
       {!items.length ? <Empty title="Nothing waiting for approval" note="New items appear as Tekion events arrive and journeys come due." /> : null}
       <div className={cx('space-y-4')}>{items.map((it) => <QueueCard key={it.id} it={it} />)}</div>
+    </div>
+  );
+}
+
+const SUBJECTS: Record<string, string> = {
+  D0_WELCOME: 'Welcome to {dealer}: your Digital Garage is ready', D1: 'Your {vehicle} is due for service', D1_WINBACK: 'We miss you at {dealer}',
+  D2_RECALL: 'Important safety recall for your {vehicle}', D2_FOLLOWUP: 'Follow-up on your last visit', D4: 'Your factory warranty is ending soon',
+  D5: 'Your insurance renewal is coming up', D6: 'Your loan is maturing: trade-in options', D6_EQUITY: 'Your {vehicle} is near its best trade-in window',
+  D7: 'How was your visit to {dealer}?',
+};
+const subjectFor = (it: Item) => (SUBJECTS[it.type] ?? 'A message from {dealer}').replace('{vehicle}', `${it.year} ${it.make} ${it.model}`).replace('{dealer}', it.rooftop_name);
+
+/** What the customer's inbox shows: the same layout the email renderer sends (dealer header, body, one button, unsubscribe). */
+function EmailPreview({ dealer, subject, body, cta, safety }: { dealer: string; subject: string; body: string; cta: string; safety: boolean }) {
+  return (
+    <div className="max-w-xl rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 bg-white text-slate-900 shadow-sm">
+      <div className="px-4 py-2 border-b border-slate-100 text-[11px] text-slate-500"><span className="font-semibold text-slate-700">Subject:</span> {subject}</div>
+      <div className="bg-[#0A0C10] px-4 py-2.5 text-xs font-bold text-white">{dealer}{safety ? <span className="font-semibold text-rose-300"> · Safety notice</span> : null}</div>
+      <div className={cx('h-1', safety ? 'bg-rose-600' : 'bg-[#00C3B4]')} />
+      <div className="px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap">{body}</div>
+      <div className="px-4 pb-3"><span className={cx('inline-block rounded-md px-3 py-1.5 text-[11px] font-semibold text-white', safety ? 'bg-rose-600' : 'bg-[#00897F]')}>{cta}</span></div>
+      <div className="px-4 py-2 bg-slate-50 text-[10px] text-slate-500">Unsubscribe link included · safety notices continue</div>
     </div>
   );
 }

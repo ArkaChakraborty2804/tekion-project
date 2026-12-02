@@ -42,7 +42,8 @@ export interface PassportMilestone {
 
 export interface Passport {
   customer: { firstName: string; language: 'en' | 'es' };
-  dealer: { name: string; phone: string };
+  /** tz: the dealership's time zone; appointment times are shown in it. */
+  dealer: { name: string; phone: string; tz: string };
   vehicle: { year: number; make: string; model: string; vin: string; odometer: number | null; odometerEstimated: boolean; deliveredAt: string; warrantyEnd: string | null };
   loyalty: Loyalty;
   roadmap: { delivery: string; milestones: PassportMilestone[]; next: PassportMilestone | null; source: 'oem' | 'generic'; note: string };
@@ -52,12 +53,12 @@ export interface Passport {
   maxUploadMb: { image: number; audio: number };
 }
 
-export function buildPassport(ctx: Ctx, link: LinkContext): Passport | null {
+export async function buildPassport(ctx: Ctx, link: LinkContext): Promise<Passport | null> {
   const db = ctx.db;
-  const row = get<{
-    full_name: string; language: string; rooftop_name: string; rooftop_phone: string; started_at: string; last_service_at: string | null; last_service_odometer: number | null;
+  const row = await get<{
+    full_name: string; language: string; rooftop_name: string; rooftop_phone: string; rooftop_tz: string; started_at: string; last_service_at: string | null; last_service_odometer: number | null;
     vin: string; year: number; make: string; model: string; odometer: number | null; odometer_at: string | null; annual_miles: number; warranty_end_date: string | null;
-  }>(db, `SELECT c.full_name, c.language, r.name AS rooftop_name, r.phone AS rooftop_phone, o.started_at, o.last_service_at, o.last_service_odometer,
+  }>(db, `SELECT c.full_name, c.language, r.name AS rooftop_name, r.phone AS rooftop_phone, r.tz AS rooftop_tz, o.started_at, o.last_service_at, o.last_service_odometer,
       v.vin, v.year, v.make, v.model, v.odometer, v.odometer_at, v.annual_miles, v.warranty_end_date
     FROM ownerships o JOIN customers c ON c.id = o.customer_id JOIN rooftops r ON r.id = o.rooftop_id JOIN vehicles v ON v.vin = o.vin
     WHERE o.id = ? AND o.tenant_id = ?`, link.ownershipId, link.tenantId);
@@ -71,21 +72,21 @@ export function buildPassport(ctx: Ctx, link: LinkContext): Passport | null {
     criticality: i.milestone.criticality, status: i.status, dueInMiles: i.dueInMiles, dueBy: i.dueBy, actionable: i === rm.next,
   });
   const milestones = rm.items.map(toPm);
-  const visits = Number(get<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM ro_history WHERE tenant_id = ? AND ownership_id = ?', link.tenantId, link.ownershipId)?.n ?? 0);
+  const visits = Number((await get<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM ro_history WHERE tenant_id = ? AND ownership_id = ?', link.tenantId, link.ownershipId))?.n ?? 0);
   const tenureMonths = Math.floor(daysBetween(new Date(row.started_at), now) / 30.44);
-  const triage = all<{ kind: string; urgency: string; symbol: string; system: string; customer_message: string; created_at: string }>(db,
+  const triage = (await all<{ kind: string; urgency: string; symbol: string; system: string; customer_message: string; created_at: string }>(db,
     `SELECT t.kind, t.urgency, t.symbol, t.system, t.customer_message, t.created_at FROM triage_results t JOIN cases k ON k.id = t.case_id
-     WHERE t.tenant_id = ? AND k.ownership_id = ? ORDER BY t.created_at DESC LIMIT 5`, link.tenantId, link.ownershipId)
+     WHERE t.tenant_id = ? AND k.ownership_id = ? ORDER BY t.created_at DESC LIMIT 5`, link.tenantId, link.ownershipId))
     .map((t) => ({ kind: t.kind, urgency: t.urgency, symbol: t.symbol, system: t.system, message: t.customer_message, at: t.created_at }));
   return {
     customer: { firstName: row.full_name.split(' ')[0] || 'there', language: row.language === 'es' ? 'es' : 'en' },
-    dealer: { name: row.rooftop_name, phone: row.rooftop_phone },
+    dealer: { name: row.rooftop_name, phone: row.rooftop_phone, tz: row.rooftop_tz },
     vehicle: { year: row.year, make: row.make, model: row.model, vin: row.vin, odometer: est ?? row.odometer, odometerEstimated: est != null,
       deliveredAt: row.started_at.slice(0, 10), warrantyEnd: row.warranty_end_date ? row.warranty_end_date.slice(0, 10) : null },
     loyalty: loyaltyFor(visits, tenureMonths),
     roadmap: { delivery: row.started_at.slice(0, 10), milestones, next: milestones.find((m) => m.actionable) ?? null, source: rm.source, note: SCHEDULE_SOURCE_NOTE },
     equityPeak: equityPeak(row.started_at, row.annual_miles, row.warranty_end_date, now),
-    recalls: ctx.recall.openFindings(link.tenantId, row.vin).map((r) => ({ campaign: r.campaign, component: r.component, summary: r.summary, remedy: r.remedy, asOf: r.as_of })),
+    recalls: (await ctx.recall.openFindings(link.tenantId, row.vin)).map((r) => ({ campaign: r.campaign, component: r.component, summary: r.summary, remedy: r.remedy, asOf: r.as_of })),
     triage,
     maxUploadMb: { image: Math.round(ctx.cfg.limits.imageBytes / 1048576), audio: Math.round(ctx.cfg.limits.audioBytes / 1048576) },
   };
@@ -119,18 +120,4 @@ export function fallbackAnswer(p: Passport): string {
   return es
     ? `Su proximo servicio es ${n.title}: ${n.services.join(', ')} (est. $${n.estCost}). Un asesor de ${p.dealer.name} puede responder mas preguntas.`
     : `Your next service is the ${n.title}: ${n.services.join(', ')} (est. $${n.estCost}). A ${p.dealer.name} advisor can answer anything else.`;
-}
-
-/** "Book" from the roadmap: opens a callback case for the advisor (no calendar integration in the prototype). */
-export function requestBooking(ctx: Ctx, link: LinkContext, milestoneMileage: number | null): { caseId: string; title: string | null } {
-  const p = buildPassport(ctx, link);
-  const m = p?.roadmap.milestones.find((x) => x.mileage === milestoneMileage) ?? p?.roadmap.next ?? null;
-  return tx(ctx.db, () => {
-    const caseId = caseFor(ctx, link.tenantId, link.rooftopId, link.ownershipId, link.customerId, 'callback', 'P2',
-      m ? `Garage booking request: ${m.title}` : 'Garage booking request',
-      m ? `Customer tapped Book for ${m.title} (${m.services.join(', ')}; est. $${m.estCost}). Call to schedule.` : 'Customer tapped Book. Call to schedule.');
-    run(ctx.db, `UPDATE ownerships SET unanswered_count = 0, updated_at = ? WHERE id = ?`, clock.iso(), link.ownershipId);
-    audit(ctx.db, link.tenantId, 'customer:garage', 'garage.book', caseId, { milestone: m?.mileage ?? null });
-    return { caseId, title: m?.title ?? null };
-  });
 }

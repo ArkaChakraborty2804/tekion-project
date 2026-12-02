@@ -5,10 +5,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { localHour, nextSendWindow, quietHoursApply, sendPlan } from '../lib/server/policy.ts';
-import { openDb, get } from '../lib/server/db.ts';
+import { openDb, closeDb, get } from '../lib/server/db.ts';
 import { loadConfig } from '../lib/server/config.ts';
 import { RecallService } from '../lib/server/recall.ts';
-import { SandboxProvider, dispatchQueued } from '../lib/server/channel.ts';
+import { previewChannel, dispatchQueued } from '../lib/server/channel.ts';
 import { seed, TENANT_ID } from '../lib/server/synth.ts';
 import { decide, type Ctx } from '../lib/server/engine.ts';
 import { clock } from '../lib/server/clock.ts';
@@ -45,29 +45,29 @@ test('quietHoursApply: service and marketing are held, safety is not', () => {
 test('approval at night queues normally, schedules the send for local 08:00, and dispatch waits for it', async () => {
   pinClock('2026-06-10T08:00:00Z'); // 01:00 in Los Angeles, 03:00 in Chicago: every seeded customer is in quiet hours
   try {
-    const cfg = loadConfig({ HMAC_SECRET: 't', TEKION_WEBHOOK_SECRET: 't', CHANNEL_WEBHOOK_SECRET: 't', DATA_DIR: ':memory:' });
-    const db = openDb(':memory:');
+    const cfg = loadConfig({ HMAC_SECRET: 't', TEKION_WEBHOOK_SECRET: 't', DATA_DIR: ':memory:' });
+    const db = await openDb();
     const recall = new RecallService(db, 'mock');
-    const provider = new SandboxProvider();
-    await seed(db, cfg, recall, provider, 30);
-    const ctx: Ctx = { db, cfg, recall, provider };
+    const channel = previewChannel(cfg);
+    await seed(db, cfg, recall, channel, 30);
+    const ctx: Ctx = { db, cfg, recall, channel };
 
-    const opp = get<{ id: string }>(db, `SELECT id FROM opportunities WHERE tenant_id = ? AND status = 'pending_approval' AND purpose = 'service' LIMIT 1`, TENANT_ID);
+    const opp = await get<{ id: string }>(db, `SELECT id FROM opportunities WHERE tenant_id = ? AND status = 'pending_approval' AND purpose = 'service' LIMIT 1`, TENANT_ID);
     assert.ok(opp, 'night time must not empty the approval queue');
 
-    const r = decide(ctx, opp.id, 'approve', { id: 'u-approver', role: 'approver', tenantId: TENANT_ID }, {});
+    const r = await decide(ctx, opp.id, 'approve', { id: 'u-approver', role: 'approver', tenantId: TENANT_ID }, {});
     assert.ok(r.ok && r.status === 'scheduled', JSON.stringify(r));
     assert.match(r.ok ? r.localSendAt ?? '' : '', /08:00/);
 
-    const msg = get<{ id: string; status: string; send_after: string }>(db, `SELECT id, status, send_after FROM messages WHERE opportunity_id = ?`, opp.id)!;
+    const msg = (await get<{ id: string; status: string; send_after: string }>(db, `SELECT id, status, send_after FROM messages WHERE opportunity_id = ?`, opp.id))!;
     assert.equal(msg.status, 'queued');
-    dispatchQueued(db, provider);
-    assert.equal(get<{ status: string }>(db, 'SELECT status FROM messages WHERE id = ?', msg.id)!.status, 'queued', 'held until the window opens');
+    await dispatchQueued(db, channel);
+    assert.equal((await get<{ status: string }>(db, 'SELECT status FROM messages WHERE id = ?', msg.id))!.status, 'queued', 'held until the window opens');
 
     pinClock(new Date(new Date(msg.send_after).getTime() + 60_000).toISOString());
-    dispatchQueued(db, provider);
-    assert.equal(get<{ status: string }>(db, 'SELECT status FROM messages WHERE id = ?', msg.id)!.status, 'sent');
-    db.close();
+    await dispatchQueued(db, channel);
+    assert.equal((await get<{ status: string }>(db, 'SELECT status FROM messages WHERE id = ?', msg.id))!.status, 'sent');
+    await closeDb(db);
   } finally {
     clock.setOffsetMs(0);
   }

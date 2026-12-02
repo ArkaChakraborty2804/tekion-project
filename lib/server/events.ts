@@ -43,6 +43,8 @@ export interface RoClosedPayload {
   customer_party_id: string;
   customer?: { name: string; phone?: string; email?: string; language?: string; tz?: string };
   declined?: Array<{ item: string }>;
+  /** Recall campaigns repaired on this visit; they close the matching open recall findings. */
+  recalls_completed?: string[];
   technician_story?: {
     customer_complaint: string;
     ai_predicted_service?: string;
@@ -56,52 +58,64 @@ export interface RoClosedPayload {
 export const MAX_ATTEMPTS = 3;
 
 /** Returns the new event id, or null when the event was already seen (idempotent). */
-export function appendEvent(db: Db, ev: NewEvent): string | null {
+export async function appendEvent(db: Db, ev: NewEvent): Promise<string | null> {
   const id = randomUUID();
-  const changes = run(
+  const changes = await run(
     db,
-    `INSERT OR IGNORE INTO events (id, tenant_id, source, source_event_id, type, vin, payload, occurred_at, received_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO events (id, tenant_id, source, source_event_id, type, vin, payload, occurred_at, received_at)
+     VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
     id, ev.tenantId, ev.source, ev.sourceEventId, ev.type, ev.vin ?? null, JSON.stringify(ev.payload), ev.occurredAt, clock.iso(),
   );
   return changes === 1 ? id : null;
 }
 
 /**
- * Drains pending events in occurred_at order. Each event is handled in its own transaction,
- * so a failure rolls back that event only. After MAX_ATTEMPTS the event is marked dead (dead-letter).
+ * Drains pending events in occurred_at order. Each event is claimed with FOR UPDATE SKIP LOCKED and handled in its
+ * own transaction, so several workers (or servers) can drain the inbox without processing an event twice, and a
+ * failure rolls back that event only. After MAX_ATTEMPTS the event is marked dead (dead-letter).
+ * Returns the tenants that had events processed, so callers can push live updates.
  */
-export function pump(db: Db, handle: (ev: EventRow) => void, limit = 200): { processed: number; dead: number } {
-  const rows = all<EventRow>(db, `SELECT * FROM events WHERE status = 'pending' ORDER BY occurred_at ASC, received_at ASC LIMIT ?`, limit);
+export async function pump(db: Db, handle: (ev: EventRow) => Promise<void>, limit = 200): Promise<{ processed: number; dead: number; tenants: string[] }> {
   let processed = 0;
   let dead = 0;
-  for (const row of rows) {
+  const tenants = new Set<string>();
+  const failedThisRun: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    let row: EventRow | undefined;
     try {
-      tx(db, () => {
-        handle(row);
-        run(db, `UPDATE events SET status = 'done', processed_at = ?, attempts = attempts + 1 WHERE id = ?`, clock.iso(), row.id);
+      const handled = await tx(db, async () => {
+        row = await get<EventRow>(db, `SELECT * FROM events WHERE status = 'pending' AND NOT (id = ANY(?))
+          ORDER BY occurred_at ASC, received_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED`, failedThisRun);
+        if (!row) return false;
+        await handle(row);
+        await run(db, `UPDATE events SET status = 'done', processed_at = ?, attempts = attempts + 1 WHERE id = ?`, clock.iso(), row.id);
+        return true;
       });
+      if (!handled) break;
       processed++;
+      tenants.add(row!.tenant_id);
     } catch (err) {
+      if (!row) throw err;
       const attempts = row.attempts + 1;
       const status = attempts >= MAX_ATTEMPTS ? 'dead' : 'pending';
-      run(db, `UPDATE events SET status = ?, attempts = ?, last_error = ? WHERE id = ?`, status, attempts, String((err as Error).message ?? err).slice(0, 500), row.id);
+      await run(db, `UPDATE events SET status = ?, attempts = ?, last_error = ? WHERE id = ?`, status, attempts, String((err as Error).message ?? err).slice(0, 500), row.id);
+      failedThisRun.push(row.id);
       if (status === 'dead') dead++;
     }
   }
-  return { processed, dead };
+  return { processed, dead, tenants: [...tenants] };
 }
 
-export function eventStats(db: Db, tenantId: string): { pending: number; dead: number; done: number } {
-  const rows = all<{ status: string; n: number }>(db, 'SELECT status, COUNT(*) AS n FROM events WHERE tenant_id = ? GROUP BY status', tenantId);
+export async function eventStats(db: Db, tenantId: string): Promise<{ pending: number; dead: number; done: number }> {
+  const rows = await all<{ status: string; n: number }>(db, 'SELECT status, COUNT(*) AS n FROM events WHERE tenant_id = ? GROUP BY status', tenantId);
   const out = { pending: 0, dead: 0, done: 0 };
   for (const r of rows) if (r.status in out) out[r.status as keyof typeof out] = Number(r.n);
   return out;
 }
 
-export function retryDead(db: Db, tenantId: string): number {
+export function retryDead(db: Db, tenantId: string): Promise<number> {
   return run(db, `UPDATE events SET status = 'pending', attempts = 0 WHERE tenant_id = ? AND status = 'dead'`, tenantId);
 }
 
-export const eventExists = (db: Db, source: string, sourceEventId: string): boolean =>
-  Boolean(get(db, 'SELECT 1 FROM events WHERE source = ? AND source_event_id = ?', source, sourceEventId));
+export const eventExists = async (db: Db, source: string, sourceEventId: string): Promise<boolean> =>
+  Boolean(await get(db, 'SELECT 1 FROM events WHERE source = ? AND source_event_id = ?', source, sourceEventId));

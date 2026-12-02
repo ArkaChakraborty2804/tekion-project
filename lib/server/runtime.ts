@@ -9,10 +9,12 @@
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadConfig, loadEnvFile, type Config } from './config.ts';
-import { openDb, type Db } from './db.ts';
+import { openDb, closeDb, type Db } from './db.ts';
+import { setLinkTtlCapHours } from './links.ts';
 import { RecallService } from './recall.ts';
 import { MediaStore } from './media.ts';
-import { SandboxProvider } from './channel.ts';
+import type { Channel } from './channel.ts';
+import { PreviewEmailProvider, SmtpEmailProvider } from './email.ts';
 import { OidcVerifier } from './auth.ts';
 import { createModelProvider, type ModelProvider } from './providers.ts';
 import { handleEvent, type Ctx } from './engine.ts';
@@ -24,12 +26,12 @@ export interface Runtime {
   cfg: Config;
   db: Db;
   recall: RecallService;
-  provider: SandboxProvider;
+  channel: Channel;
   ai: ModelProvider | null;
   media: MediaStore;
   verifier: OidcVerifier;
   ctx: Ctx;
-  /** Customer pages (reply, garage) are served only on a loopback bind. See docs/SECURITY.md. */
+  /** Customer pages (reply, garage) are served on a loopback bind, or in the public demo mode. See docs/SECURITY.md. */
   customerPagesEnabled: boolean;
 }
 
@@ -39,22 +41,27 @@ export const PEER_HEADER = 'x-loyalty-peer';
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 const slot = shared<{ rt: Runtime | null }>('runtime', () => ({ rt: null }));
 
-export function initRuntime(root: string): Runtime {
+export async function initRuntime(root: string): Promise<Runtime> {
   if (slot.rt) return slot.rt;
   loadEnvFile(join(root, '.env'));
   const cfg = loadConfig();
   const dataDir = resolve(root, cfg.dataDir);
   mkdirSync(dataDir, { recursive: true });
-  const db = openDb(join(dataDir, 'loyalty.db'));
-  const provider = new SandboxProvider();
+  const db = await openDb({ url: cfg.databaseUrl || undefined, dataDir: join(dataDir, 'pglite') });
+  const channel: Channel = {
+    email: cfg.email.mode === 'smtp' ? new SmtpEmailProvider(cfg.email.smtp) : new PreviewEmailProvider(),
+    publicBaseUrl: cfg.publicBaseUrl, hmacSecret: cfg.hmacSecret,
+  };
   const ai = createModelProvider(cfg.ai);
+  // Public demo: customer links expire within 24 hours, whatever the caller asked for.
+  if (cfg.demoPublic) setLinkTtlCapHours(24);
   const recall = new RecallService(db, cfg.recallMode);
   slot.rt = {
-    root, cfg, db, recall, provider, ai,
+    root, cfg, db, recall, channel, ai,
     media: new MediaStore(dataDir, db),
     verifier: new OidcVerifier(cfg.oidc),
-    ctx: { db, cfg, recall, provider, ai },
-    customerPagesEnabled: LOOPBACK.has(cfg.host),
+    ctx: { db, cfg, recall, channel, ai },
+    customerPagesEnabled: LOOPBACK.has(cfg.host) || cfg.demoPublic,
   };
   return slot.rt;
 }
@@ -70,12 +77,13 @@ export function runtime(): Runtime {
   return slot.rt;
 }
 
-export function closeRuntime(): void {
-  slot.rt?.db.close();
+export async function closeRuntime(): Promise<void> {
+  const db = slot.rt?.db;
   slot.rt = null;
+  if (db) await closeDb(db);
 }
 
 /** Drains the event inbox through the engine (one transaction per event). */
 export function runPump(rt: Runtime = runtime()) {
-  return pump(rt.db, (ev) => handleEvent(rt.ctx, ev), 200);
+  return pump(rt.db, (ev) => handleEvent(rt.ctx, ev), 500);
 }

@@ -8,3 +8,5 @@ next-env.d.ts
 *.tsbuildinfo
 *.log
 .DS_Store
+.data/
+simulator/AGENTS.md

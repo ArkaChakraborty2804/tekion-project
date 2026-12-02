@@ -1,4 +1,5 @@
-/* Design system: TekOrbit (dark executive slate + blue accent). Tailwind 4, class-based dark mode. */
+/* Design system: TekOrbit in the Tekion palette (teal #00C3B4 accent, charcoal #222630, dark #0A0C10). Tailwind 4,
+   class-based dark mode. The `blue` scale is remapped to Tekion teal, so every accent utility follows the brand. */
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -6,17 +7,36 @@
   --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-display: var(--font-jakarta), var(--font-inter), -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+
+  /* Tekion teal, replacing Tailwind's blue scale (500 = brand #00C3B4). */
+  --color-blue-50: #e6faf8;
+  --color-blue-100: #c2f2ee;
+  --color-blue-200: #8ee7e0;
+  --color-blue-300: #4fd9ce;
+  --color-blue-400: #1acdbf;
+  --color-blue-500: #00c3b4;
+  --color-blue-600: #00897f;
+  --color-blue-700: #00756d;
+  --color-blue-800: #075f59;
+  --color-blue-900: #0a4c48;
+  --color-blue-950: #032e2c;
+
+  --color-tk-ink: #222630;
+  --color-tk-black: #0a0c10;
+  --color-tk-panel: #14181f;
+  --color-tk-panel-2: #1d232f;
+  --color-tk-warm: #fffbf7;
 }
 
 @layer base {
   :root {
-    --canvas: #f6f8fb;
+    --canvas: #fbf9f9;
     --surface: #ffffff;
     --border-subtle: #e2e8f0;
   }
   .dark {
-    --canvas: #080b11;
-    --surface: #0e1422;
+    --canvas: #0a0c10;
+    --surface: #14181f;
     --border-subtle: rgba(255, 255, 255, 0.08);
   }
   html {
@@ -29,7 +49,7 @@
     letter-spacing: -0.025em;
   }
   :focus-visible {
-    outline: 2px solid #3b82f6;
+    outline: 2px solid #00c3b4;
     outline-offset: 2px;
   }
 }

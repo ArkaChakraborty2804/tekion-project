@@ -17,7 +17,7 @@ import { all, get, run, type Db } from './db.ts';
 import { clock, DAY_MS } from './clock.ts';
 import { audit } from './audit.ts';
 import { diagnose, embedTexts, makeGateway, redactPII, type GatewayDeps, type Precedent } from './ai.ts';
-import { vectorStore, type VectorEntry } from './vector.ts';
+import { countVectors, searchVectors, upsertVector, type StoreKey } from './vector.ts';
 import type { ModelProvider } from './providers.ts';
 import type { Ctx } from './engine.ts';
 
@@ -57,12 +57,12 @@ export function validateTechnicianStory(x: unknown): TechnicianStory | string {
  * Called from handleEvent('ro.closed') inside the event transaction. Idempotent on (tenant, ro_id).
  * Free text is PII-redacted before storage: technician notes sometimes quote phone numbers or VINs.
  */
-export function recordTechnicianStory(db: Db, p: { tenantId: string; rooftopId: string; roId: string; vin: string; make: string; model: string; closedAt: string }, story: TechnicianStory): string | null {
+export async function recordTechnicianStory(db: Db, p: { tenantId: string; rooftopId: string; roId: string; vin: string; make: string; model: string; closedAt: string }, story: TechnicianStory): Promise<string | null> {
   let aiPredicted = story.ai_predicted_service ? redactPII(story.ai_predicted_service) : null;
   let source: 'payload' | 'diagnostic' | null = aiPredicted ? 'payload' : null;
   // No prediction in the payload: attribute this system's own most recent open diagnostic for the VIN, if any.
   const since = new Date(new Date(p.closedAt).getTime() - PREDICTION_MATCH_WINDOW_DAYS * DAY_MS).toISOString();
-  const diag = get<{ id: string; hypothesis: string }>(db,
+  const diag = await get<{ id: string; hypothesis: string }>(db,
     `SELECT id, hypothesis FROM diagnostics WHERE tenant_id = ? AND vin = ? AND resolved_story_id IS NULL AND method <> 'none' AND created_at >= ? AND created_at <= ?
      ORDER BY created_at DESC LIMIT 1`, p.tenantId, p.vin, since, p.closedAt);
   if (!aiPredicted && diag) {
@@ -70,14 +70,14 @@ export function recordTechnicianStory(db: Db, p: { tenantId: string; rooftopId: 
     source = 'diagnostic';
   }
   const id = randomUUID();
-  const inserted = run(db, `INSERT OR IGNORE INTO technician_stories (id, tenant_id, rooftop_id, ro_id, vin, make, model, customer_complaint, ai_predicted,
+  const inserted = await run(db, `INSERT INTO technician_stories (id, tenant_id, rooftop_id, ro_id, vin, make, model, customer_complaint, ai_predicted,
       ai_predicted_source, technician_diagnosis, technician_action, override_occurred, labor_code, closed_at, created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
     id, p.tenantId, p.rooftopId, p.roId, p.vin, p.make, p.model, redactPII(story.customer_complaint), aiPredicted, source,
     redactPII(story.technician_diagnosis), redactPII(story.technician_action), story.override_occurred ? 1 : 0, story.labor_code, p.closedAt, clock.iso());
   if (inserted === 0) return null;
-  if (diag) run(db, 'UPDATE diagnostics SET resolved_story_id = ? WHERE id = ?', id, diag.id);
-  audit(db, p.tenantId, 'system:closed_loop', 'technician_story.recorded', id, { ro: p.roId, override: story.override_occurred, prediction: source });
+  if (diag) await run(db, 'UPDATE diagnostics SET resolved_story_id = ? WHERE id = ?', id, diag.id);
+  await audit(db, p.tenantId, 'system:closed_loop', 'technician_story.recorded', id, { ro: p.roId, override: story.override_occurred, prediction: source });
   return id;
 }
 
@@ -89,7 +89,12 @@ type StoryRow = {
 export const storyText = (s: Pick<StoryRow, 'make' | 'model' | 'customer_complaint' | 'technician_diagnosis' | 'technician_action'>): string =>
   `Vehicle: ${s.make} ${s.model}. Customer complaint: ${s.customer_complaint}. Technician diagnosis: ${s.technician_diagnosis}. Repair: ${s.technician_action}.`;
 
-const storyMeta = (s: StoryRow): VectorEntry['metadata'] => ({
+export interface StoryMeta {
+  vinPrefix: string; model: string; customerComplaint: string; aiPredicted: string; technicianDiagnosis: string;
+  technicianAction: string; wasOverride: boolean; laborCode: string; date: string;
+}
+
+const storyMeta = (s: StoryRow): StoryMeta => ({
   vinPrefix: s.vin.slice(0, 8), model: s.model, customerComplaint: s.customer_complaint, aiPredicted: s.ai_predicted ?? '',
   technicianDiagnosis: s.technician_diagnosis, technicianAction: s.technician_action, wasOverride: s.override_occurred === 1,
   laborCode: s.labor_code, date: s.closed_at.slice(0, 10),
@@ -104,7 +109,7 @@ export const embedModelKey = (m: ModelProvider): string => `${m.name}/${m.embedM
 export async function embedPendingStories(db: Db, model: ModelProvider | null | undefined, limit = 32): Promise<{ embedded: number; failed: number }> {
   if (!model) return { embedded: 0, failed: 0 };
   const key = embedModelKey(model);
-  const rows = all<StoryRow>(db, `SELECT * FROM technician_stories
+  const rows = await all<StoryRow>(db, `SELECT * FROM technician_stories
     WHERE (embed_status = 'pending' AND embed_attempts < ?) OR (embed_status = 'embedded' AND embed_model <> ?)
     ORDER BY created_at ASC LIMIT ?`, MAX_EMBED_ATTEMPTS, key, limit);
   let embedded = 0, failed = 0;
@@ -116,18 +121,18 @@ export async function embedPendingStories(db: Db, model: ModelProvider | null | 
     if (!vectors) {
       for (const s of stories) {
         const attempts = s.embed_attempts + 1;
-        run(db, `UPDATE technician_stories SET embed_attempts = ?, embed_status = ?, embed_error = ? WHERE id = ?`,
+        await run(db, `UPDATE technician_stories SET embed_attempts = ?, embed_status = ?, embed_error = ? WHERE id = ?`,
           attempts, attempts >= MAX_EMBED_ATTEMPTS ? 'failed' : 'pending', 'embedding call failed', s.id);
         failed++;
       }
       continue;
     }
-    const store = vectorStore(db, tenantId, STORY_COLLECTION, key);
-    stories.forEach((s, i) => {
-      store.upsert({ id: s.id, text: storyText(s), embedding: vectors[i], metadata: storyMeta(s) });
-      run(db, `UPDATE technician_stories SET embed_status = 'embedded', embed_model = ?, embed_error = NULL WHERE id = ?`, key, s.id);
+    const store: StoreKey = { tenantId, collection: STORY_COLLECTION, model: key };
+    for (const [i, s] of stories.entries()) {
+      await upsertVector(db, store, { id: s.id, text: storyText(s), embedding: vectors[i], metadata: storyMeta(s), make: s.make, vehicleModel: s.model });
+      await run(db, `UPDATE technician_stories SET embed_status = 'embedded', embed_model = ?, embed_error = NULL WHERE id = ?`, key, s.id);
       embedded++;
-    });
+    }
   }
   return { embedded, failed };
 }
@@ -155,27 +160,29 @@ export interface PrecedentResult { precedents: Precedent[]; method: 'vector' | '
 export async function findPrecedents(db: Db, deps: GatewayDeps, tenantId: string, complaint: string, vehicleModel: string | null, topK = 3): Promise<PrecedentResult> {
   const m = deps.model;
   if (m) {
-    const store = vectorStore(db, tenantId, STORY_COLLECTION, embedModelKey(m));
-    if (store.size > 0) {
+    const store: StoreKey = { tenantId, collection: STORY_COLLECTION, model: embedModelKey(m) };
+    if (await countVectors(db, store) > 0) {
       const q = await embedTexts(deps, [complaint], 'query');
       if (q) {
-        let hits = vehicleModel ? store.search(q[0], topK, (md) => md.model === vehicleModel) : [];
+        // Same-model precedents first; widen to the whole tenant when that model has fewer than K.
+        let hits = vehicleModel ? await searchVectors<StoryMeta>(db, store, q[0], { topK, vehicle: { vehicleModel } }) : [];
         if (hits.length < topK) {
-          const seen = new Set(hits.map((h) => h.entry.id));
-          hits = [...hits, ...store.search(q[0], topK + hits.length).filter((h) => !seen.has(h.entry.id))].slice(0, topK);
+          const seen = new Set(hits.map((h) => h.id));
+          const wider = await searchVectors<StoryMeta>(db, store, q[0], { topK: topK + hits.length });
+          hits = [...hits, ...wider.filter((h) => !seen.has(h.id))].slice(0, topK);
         }
         return {
           method: 'vector', model: embedModelKey(m),
           precedents: hits.map((h) => ({
-            complaint: h.entry.metadata.customerComplaint, diagnosis: h.entry.metadata.technicianDiagnosis, action: h.entry.metadata.technicianAction,
-            laborCode: h.entry.metadata.laborCode, wasOverride: h.entry.metadata.wasOverride, aiPredicted: h.entry.metadata.aiPredicted || null,
-            score: Number(h.similarity.toFixed(4)), date: h.entry.metadata.date,
+            complaint: h.metadata.customerComplaint, diagnosis: h.metadata.technicianDiagnosis, action: h.metadata.technicianAction,
+            laborCode: h.metadata.laborCode, wasOverride: h.metadata.wasOverride, aiPredicted: h.metadata.aiPredicted || null,
+            score: Number(h.similarity.toFixed(4)), date: h.metadata.date,
           })),
         };
       }
     }
   }
-  const rows = all<StoryRow>(db, 'SELECT * FROM technician_stories WHERE tenant_id = ? ORDER BY closed_at DESC LIMIT 2000', tenantId);
+  const rows = await all<StoryRow>(db, 'SELECT * FROM technician_stories WHERE tenant_id = ? ORDER BY closed_at DESC LIMIT 2000', tenantId);
   if (!rows.length) return { precedents: [], method: 'none', model: null };
   const scored = rows
     .map((r) => ({ r, s: lexicalSimilarity(complaint, `${r.customer_complaint} ${r.technician_diagnosis}`) + (vehicleModel && r.model === vehicleModel ? 0.05 : 0) }))
@@ -197,19 +204,19 @@ export async function findPrecedents(db: Db, deps: GatewayDeps, tenantId: string
  */
 export async function diagnoseComplaint(ctx: Ctx, deps: GatewayDeps, input: { tenantId: string; caseId: string; complaint: string; kind: 'text' | 'image' | 'audio' }): Promise<string | null> {
   const db = ctx.db;
-  const c = get<{ rooftop_id: string; ownership_id: string | null }>(db, 'SELECT rooftop_id, ownership_id FROM cases WHERE id = ? AND tenant_id = ?', input.caseId, input.tenantId);
+  const c = await get<{ rooftop_id: string; ownership_id: string | null }>(db, 'SELECT rooftop_id, ownership_id FROM cases WHERE id = ? AND tenant_id = ?', input.caseId, input.tenantId);
   if (!c?.ownership_id) return null;
-  const veh = get<{ vin: string; make: string; model: string; year: number }>(db,
+  const veh = await get<{ vin: string; make: string; model: string; year: number }>(db,
     'SELECT v.vin, v.make, v.model, v.year FROM ownerships o JOIN vehicles v ON v.vin = o.vin WHERE o.id = ?', c.ownership_id);
   if (!veh) return null;
   const complaint = redactPII(input.complaint).slice(0, 1000);
   const found = await findPrecedents(db, deps, input.tenantId, `${veh.make} ${veh.model}: ${complaint}`, veh.model);
   const h = await diagnose(complaint, veh, found.precedents, deps);
   const id = randomUUID();
-  run(db, `INSERT INTO diagnostics (id, tenant_id, rooftop_id, ownership_id, vin, case_id, source_kind, complaint, hypothesis, labor_code, confidence, method, retrieval, precedents, created_at)
+  await run(db, `INSERT INTO diagnostics (id, tenant_id, rooftop_id, ownership_id, vin, case_id, source_kind, complaint, hypothesis, labor_code, confidence, method, retrieval, precedents, created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.tenantId, c.rooftop_id, c.ownership_id, veh.vin, input.caseId, input.kind, complaint,
     h.hypothesis, h.likelyLaborCode, h.confidence, h.source, found.method, JSON.stringify(found.precedents), clock.iso());
-  audit(db, input.tenantId, 'system:diagnostic', 'diagnostic.created', id, { case: input.caseId, method: h.source, retrieval: found.method, precedents: found.precedents.length });
+  await audit(db, input.tenantId, 'system:diagnostic', 'diagnostic.created', id, { case: input.caseId, method: h.source, retrieval: found.method, precedents: found.precedents.length });
   return id;
 }
 
@@ -229,8 +236,8 @@ export interface AccuracyReport {
   recentOverrides: Array<{ date: string; model: string; complaint: string; predicted: string; actual: string; laborCode: string }>;
 }
 
-export function closedLoopAccuracy(db: Db, tenantId: string): AccuracyReport {
-  const rows = all<{ ai_predicted: string | null; ai_predicted_source: 'payload' | 'diagnostic' | null; override_occurred: number; embed_status: string }>(db,
+export async function closedLoopAccuracy(db: Db, tenantId: string): Promise<AccuracyReport> {
+  const rows = await all<{ ai_predicted: string | null; ai_predicted_source: 'payload' | 'diagnostic' | null; override_occurred: number; embed_status: string }>(db,
     'SELECT ai_predicted, ai_predicted_source, override_occurred, embed_status FROM technician_stories WHERE tenant_id = ?', tenantId);
   const predicted = rows.filter((r) => r.ai_predicted);
   const confirmed = predicted.filter((r) => r.override_occurred === 0).length;
@@ -240,9 +247,9 @@ export function closedLoopAccuracy(db: Db, tenantId: string): AccuracyReport {
     bySource[k].n++;
     if (r.override_occurred === 0) bySource[k].confirmed++;
   }
-  const recentOverrides = all<{ closed_at: string; model: string; customer_complaint: string; ai_predicted: string; technician_diagnosis: string; labor_code: string }>(db,
+  const recentOverrides = (await all<{ closed_at: string; model: string; customer_complaint: string; ai_predicted: string; technician_diagnosis: string; labor_code: string }>(db,
     `SELECT closed_at, model, customer_complaint, ai_predicted, technician_diagnosis, labor_code FROM technician_stories
-     WHERE tenant_id = ? AND override_occurred = 1 AND ai_predicted IS NOT NULL ORDER BY closed_at DESC LIMIT 5`, tenantId)
+     WHERE tenant_id = ? AND override_occurred = 1 AND ai_predicted IS NOT NULL ORDER BY closed_at DESC LIMIT 5`, tenantId))
     .map((r) => ({ date: r.closed_at.slice(0, 10), model: r.model, complaint: r.customer_complaint, predicted: r.ai_predicted, actual: r.technician_diagnosis, laborCode: r.labor_code }));
   return {
     stories: rows.length, withPrediction: predicted.length, confirmed, overridden: predicted.length - confirmed,

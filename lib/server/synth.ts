@@ -4,6 +4,7 @@
  * Data is generated through the same event path as production (appendEvent -> pump -> handleEvent),
  * so the seed also exercises the real engine.
  */
+import { seedKnowledgeBase } from './kbseed.ts';
 import { randomUUID } from 'node:crypto';
 import { all, get, run, tx, type Db } from './db.ts';
 import type { Config } from './config.ts';
@@ -13,7 +14,7 @@ import { appendEvent, pump } from './events.ts';
 import { decide, handleEvent, evaluateAll, DEFAULT_RULES, type Ctx } from './engine.ts';
 import { handleInbound } from './inbound.ts';
 import type { RecallService } from './recall.ts';
-import type { Provider } from './channel.ts';
+import type { Channel } from './channel.ts';
 import { dispatchQueued, recordConsent } from './channel.ts';
 
 export const TENANT_ID = 'tenant-demo';
@@ -80,22 +81,22 @@ function prng(seed: number): () => number {
 
 export interface SeedSummary { tenantId: string; customers: number; ownerships: number; opportunities: number; scenarios: Record<string, string> }
 
-export async function seed(db: Db, cfg: Config, recall: RecallService, provider: Provider, count = 80): Promise<SeedSummary> {
-  const existing = get<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tenants')?.n ?? 0;
+export async function seed(db: Db, cfg: Config, recall: RecallService, channel: Channel, count = 80): Promise<SeedSummary> {
+  const existing = (await get<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM tenants'))?.n ?? 0;
   if (existing > 0) throw new Error('database already seeded. Use a fresh DATA_DIR (delete data/ yourself) to reseed.');
-  const ctx: Ctx = { db, cfg, recall, provider };
+  const ctx: Ctx = { db, cfg, recall, channel };
   const rnd = prng(20260511);
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)];
 
-  tx(db, () => {
-    run(db, 'INSERT INTO tenants (id, name) VALUES (?,?)', TENANT_ID, 'Demo Dealer Group (synthetic)');
-    for (const r of ROOFTOPS) run(db, 'INSERT INTO rooftops (id, tenant_id, name, tz, phone) VALUES (?,?,?,?,?)', r.id, TENANT_ID, r.name, r.tz, r.phone);
+  await tx(db, async () => {
+    await run(db, 'INSERT INTO tenants (id, name) VALUES (?,?)', TENANT_ID, 'Demo Dealer Group (synthetic)');
+    for (const r of ROOFTOPS) await run(db, 'INSERT INTO rooftops (id, tenant_id, name, tz, phone) VALUES (?,?,?,?,?)', r.id, TENANT_ID, r.name, r.tz, r.phone);
     for (const u of USERS) {
-      run(db, 'INSERT INTO users (id, tenant_id, sub, name, role, rooftop_ids) VALUES (?,?,?,?,?,?)', u.id, TENANT_ID, u.sub, u.name, u.role, JSON.stringify(u.rooftops));
+      await run(db, 'INSERT INTO users (id, tenant_id, sub, name, role, rooftop_ids) VALUES (?,?,?,?,?,?)', u.id, TENANT_ID, u.sub, u.name, u.role, JSON.stringify(u.rooftops));
     }
-    run(db, `INSERT INTO rule_versions (id, tenant_id, version, body, status, created_by, created_at, published_at)
+    await run(db, `INSERT INTO rule_versions (id, tenant_id, version, body, status, created_by, created_at, published_at)
       VALUES (?,?,?,?,'published','u-admin',?,?)`, randomUUID(), TENANT_ID, 1, JSON.stringify(DEFAULT_RULES), clock.iso(), clock.iso());
-    audit(db, TENANT_ID, 'system:seed', 'seed.complete', TENANT_ID, { customers: count });
+    await audit(db, TENANT_ID, 'system:seed', 'seed.complete', TENANT_ID, { customers: count });
   });
 
   const scenarios: Record<string, string> = {};
@@ -190,48 +191,55 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, provider:
 
   // Ingest through the real event path (idempotent by event_id) in time order, then drain and evaluate.
   events.sort((a, b) => a.at.getTime() - b.at.getTime());
-  events.forEach((e, idx) => {
-    appendEvent(db, {
+  for (const [idx, e] of events.entries()) {
+    await appendEvent(db, {
       tenantId: TENANT_ID, source: 'seed', sourceEventId: `seed-${idx}-${e.type}`, type: e.type,
       vin: e.data.vin ?? null, payload: { ...e.data, rooftop_id: e.data.rooftop_id ?? e.rooftop }, occurredAt: iso(e.at),
     });
-  });
-  pump(db, (ev) => handleEvent(ctx, ev), 10_000);
+  }
+  await pump(db, (ev) => handleEvent(ctx, ev), 10_000);
 
   // Demo consent: every synthetic customer has service, safety and marketing granted (disclosure v1), so
   // scenarios can be exercised. Real onboarding captures consent through the dealer's own flows.
-  for (const c of all<{ id: string }>(db, 'SELECT id FROM customers WHERE tenant_id = ?', TENANT_ID)) {
-    for (const purpose of ['service', 'safety_recall', 'marketing'] as const) recordConsent(db, TENANT_ID, c.id, purpose, 'granted', 'demo_seed');
+  for (const c of await all<{ id: string }>(db, 'SELECT id FROM customers WHERE tenant_id = ?', TENANT_ID)) {
+    for (const purpose of ['service', 'safety_recall', 'marketing'] as const) await recordConsent(db, TENANT_ID, c.id, purpose, 'granted', 'demo_seed');
   }
 
   // Recall fixtures (synthetic) for the Camry and Accord cohorts.
-  const owns = all<{ vin: string; make: string; model: string; year: number }>(db,
+  const owns = await all<{ vin: string; make: string; model: string; year: number }>(db,
     `SELECT o.vin, v.make, v.model, v.year FROM ownerships o JOIN vehicles v ON v.vin = o.vin WHERE o.tenant_id = ?`, TENANT_ID);
-  for (const o of owns) await recall.lookup(TENANT_ID, o.vin, o.make, o.model, o.year, true);
+  await seedKnowledgeBase(db, TENANT_ID);
+
+  // Demo: the DMS has confirmed the fixture recalls for these exact VINs (P1); the NHTSA-style refresh adds nothing new.
+  for (const o of owns) for (const it of await recall.modelRecalls(o.make, o.model, o.year, true)) await recall.record(TENANT_ID, o.vin, it, 'vin', 'dms');
+  await recall.refreshTenant(TENANT_ID);
   scenarios.recall = 'customers P-0001 (2019 Camry, SYN-24V-001) and P-0002 (2018 Accord, SYN-25V-014) have fixture recalls';
 
-  evaluateAll(ctx, TENANT_ID);
+  await evaluateAll(ctx, TENANT_ID);
 
   // A month of operation: about 60% of the initial backlog was approved and sent 5-28 days ago (no replies yet).
   // Today's queue is then realistic in size, and the cap and cadence rules have recent sends to hold new items back.
-  const backlog = all<{ id: string }>(db, `SELECT id FROM opportunities WHERE tenant_id = ? AND status = 'pending_approval' AND tier <> 'P1' ORDER BY id`, TENANT_ID);
+  const backlog = await all<{ id: string }>(db, `SELECT id FROM opportunities WHERE tenant_id = ? AND status = 'pending_approval' AND tier <> 'P1' ORDER BY id`, TENANT_ID);
   for (const o of backlog) {
     if (rnd() >= 0.6) continue;
-    const r = decide(ctx, o.id, 'approve', { id: 'u-approver', role: 'approver', tenantId: TENANT_ID }, {});
+    const r = await decide(ctx, o.id, 'approve', { id: 'u-approver', role: 'approver', tenantId: TENANT_ID }, {});
     if (!r.ok) continue;
     const sentAt = iso(daysFrom(-(5 + Math.floor(rnd() * 24))));
-    run(db, `UPDATE messages SET created_at = ?, send_after = NULL WHERE opportunity_id = ?`, sentAt, o.id);
-    run(db, `UPDATE approvals SET created_at = ? WHERE opportunity_id = ?`, sentAt, o.id);
-    run(db, `UPDATE opportunities SET updated_at = ? WHERE id = ?`, sentAt, o.id);
+    await run(db, `UPDATE messages SET created_at = ?, send_after = NULL WHERE opportunity_id = ?`, sentAt, o.id);
+    await run(db, `UPDATE approvals SET created_at = ? WHERE opportunity_id = ?`, sentAt, o.id);
+    await run(db, `UPDATE opportunities SET updated_at = ? WHERE id = ?`, sentAt, o.id);
   }
-  dispatchQueued(db, provider);
-  run(db, `UPDATE ownerships SET last_outbound_at = (SELECT MAX(created_at) FROM messages m WHERE m.ownership_id = ownerships.id AND m.direction = 'out')
+  await dispatchQueued(db, channel);
+  await run(db, `UPDATE ownerships SET last_outbound_at = (SELECT MAX(created_at) FROM messages m WHERE m.ownership_id = ownerships.id AND m.direction = 'out')
     WHERE tenant_id = ? AND last_outbound_at IS NOT NULL`, TENANT_ID);
-  evaluateAll(ctx, TENANT_ID);
+  await evaluateAll(ctx, TENANT_ID);
 
   // Customer-side scenarios driven through the inbound path (same code as SMS).
-  const phoneOf = (i: number) => `${ROOFTOPS[i % 3 === 0 ? 1 : 0].phone}${String(i + 10).padStart(2, '0')}`;
-  const inbound = (i: number, text: string, purpose: string) => handleInbound(ctx, { tenantId: TENANT_ID, fromPhone: phoneOf(i), body: text, providerMsgId: `seed:${purpose}:${i}`, source: 'dev_sim' });
+  // Smaller seeds (tests) may not have every scenario customer; those scenarios are skipped.
+  const inbound = async (i: number, text: string, purpose: string) => {
+    const cust = await get<{ id: string }>(db, 'SELECT id FROM customers WHERE tenant_id = ? AND party_id = ?', TENANT_ID, `P-${String(i + 1).padStart(4, '0')}`);
+    if (cust) await handleInbound(ctx, { tenantId: TENANT_ID, customerId: cust.id, body: text, providerMsgId: `seed:${purpose}:${i}`, source: 'dev_sim' });
+  };
   await inbound(12, 'STOP', 'stop');
   scenarios.opted_out = 'customer 12 replied STOP (marketing and service revoked)';
   await inbound(15, 'Please snooze for 3 months', 'snooze');
@@ -240,12 +248,14 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, provider:
   scenarios.safety = 'customer 30 safety reply: P1 case + fixed template';
   await inbound(40, 'I sold my car last week', 'sold');
   scenarios.sold_reply = 'customer 40 says sold: possibly_sold + callback case';
-  run(db, `UPDATE ownerships SET unanswered_count = 6 WHERE customer_id = (SELECT id FROM customers WHERE tenant_id = ? AND party_id = 'P-0051')`, TENANT_ID);
+  await run(db, `UPDATE ownerships SET unanswered_count = 6 WHERE customer_id = (SELECT id FROM customers WHERE tenant_id = ? AND party_id = 'P-0051')`, TENANT_ID);
   scenarios.non_responder = 'customer P-0051 has 6 unanswered (decay rules apply)';
   scenarios.spanish = `customers with language=es (every 9th starting at index 4)`;
 
-  const counts = get<{ c: number; o: number; p: number }>(db,
+  await dispatchQueued(db, channel); // replies queued by the scenarios above (no workers run during seeding)
+
+  const counts = (await get<{ c: number; o: number; p: number }>(db,
     `SELECT (SELECT COUNT(*) FROM customers WHERE tenant_id = ?) AS c, (SELECT COUNT(*) FROM ownerships WHERE tenant_id = ?) AS o, (SELECT COUNT(*) FROM opportunities WHERE tenant_id = ?) AS p`,
-    TENANT_ID, TENANT_ID, TENANT_ID)!;
+    TENANT_ID, TENANT_ID, TENANT_ID))!;
   return { tenantId: TENANT_ID, customers: counts.c, ownerships: counts.o, opportunities: counts.p, scenarios };
 }

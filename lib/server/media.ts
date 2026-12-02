@@ -63,24 +63,24 @@ export class MediaStore {
     this.db = db;
   }
 
-  save(tenantId: string, caseId: string, acc: Accepted, retainUntil: Date): { id: string; path: string } {
+  async save(tenantId: string, caseId: string, acc: Accepted, retainUntil: Date): Promise<{ id: string; path: string }> {
     const dir = join(this.root, tenantId);
     mkdirSync(dir, { recursive: true });
     const path = join(dir, `${acc.sha256}.bin`);
     if (!existsSync(path)) writeFileSync(path, acc.bytes, { mode: 0o600 });
     const id = `${caseId}:${acc.sha256.slice(0, 16)}`;
-    run(this.db, `INSERT OR IGNORE INTO media (id, tenant_id, case_id, kind, path, sha256, bytes, mime, created_at, retention_until)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`, id, tenantId, caseId, acc.kind, path, acc.sha256, acc.bytes.length, acc.mime, new Date().toISOString(), retainUntil.toISOString());
+    await run(this.db, `INSERT INTO media (id, tenant_id, case_id, kind, path, sha256, bytes, mime, created_at, retention_until)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, id, tenantId, caseId, acc.kind, path, acc.sha256, acc.bytes.length, acc.mime, new Date().toISOString(), retainUntil.toISOString());
     return { id, path };
   }
 
   /** Deletes files past retention (HLD 0.7). Rows are kept with deleted_at for audit. */
-  purgeExpired(now: Date): number {
-    const rows = all<{ id: string; path: string }>(this.db,
+  async purgeExpired(now: Date): Promise<number> {
+    const rows = await all<{ id: string; path: string }>(this.db,
       `SELECT id, path FROM media WHERE deleted_at IS NULL AND retention_until < ?`, now.toISOString());
     for (const r of rows) {
       try { unlinkSync(r.path); } catch { /* already gone */ }
-      run(this.db, `UPDATE media SET deleted_at = ? WHERE id = ?`, now.toISOString(), r.id);
+      await run(this.db, `UPDATE media SET deleted_at = ? WHERE id = ?`, now.toISOString(), r.id);
     }
     return rows.length;
   }

@@ -2,14 +2,16 @@ import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { fontVars } from '@/lib/fonts';
 import '../globals.css';
+import DemoBanner from '@/components/ui/DemoBanner';
+import { demoPublic } from '@/lib/server/pages';
 
 export const metadata: Metadata = { title: 'My Digital Garage', robots: { index: false, follow: false } };
-export const viewport: Viewport = { width: 'device-width', initialScale: 1, themeColor: '#080B11' };
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, themeColor: '#0A0C10' };
 
 export default function GarageLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`dark ${fontVars}`}>
-      <body className="antialiased bg-[#F6F8FB] dark:bg-[#080B11] text-slate-900 dark:text-slate-100 selection:bg-blue-600/30">{children}</body>
+      <body className="antialiased bg-[#FBF9F9] dark:bg-[#0A0C10] text-slate-900 dark:text-slate-100 selection:bg-blue-600/30">{demoPublic() ? <DemoBanner /> : null}{children}</body>
     </html>
   );
 }

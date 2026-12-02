@@ -1,5 +1,5 @@
 /**
- * AI gateway (HLD 02). Product code calls only this module; vendors sit behind providers.ts (Gemini or OpenAI).
+ * AI gateway (HLD 02). Product code calls only this module; the vendor sits behind providers.ts (Gemini).
  * - Deterministic rules always run first (STOP, safety keywords). A model can add a safety flag or raise urgency,
  *   never remove or lower one (fail-closed).
  * - Text is PII-redacted before any model call. Every model output is schema-validated; one retry, then a rules fallback.
@@ -121,7 +121,7 @@ export interface AiRecord {
 }
 
 export interface GatewayDeps {
-  /** The configured vendor model (Gemini or OpenAI). Absent when AI_PROVIDER=off: every capability uses its fallback. */
+  /** The configured vendor model (Gemini). Absent when AI_PROVIDER=off: every capability uses its fallback. */
   model?: ModelProvider | null;
   record?: (row: AiRecord) => void;
 }
@@ -130,8 +130,8 @@ export interface GatewayDeps {
 export function makeGateway(db: Db, model: ModelProvider | null | undefined, tenantId: string): GatewayDeps {
   return {
     model: model ?? null,
-    record: (r) => {
-      run(db, `INSERT INTO ai_calls (id, tenant_id, capability, prompt_id, model, input_hash, output, validation, latency_ms, used_fallback, created_at)
+    record: async (r) => {
+      await run(db, `INSERT INTO ai_calls (id, tenant_id, capability, prompt_id, model, input_hash, output, validation, latency_ms, used_fallback, created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)`, randomUUID(), tenantId, r.capability, r.promptId, r.model, r.inputHash,
         JSON.stringify(r.output ?? null).slice(0, 4000), r.validation, Math.round(r.latencyMs), r.fallback ? 1 : 0, clock.iso());
     },
@@ -220,6 +220,17 @@ Prefer precedents where a technician overrode the earlier AI prediction; those e
 Answer ONLY from the FACTS JSON (the vehicle, its OEM maintenance schedule, its open recalls and loyalty status). If the facts do not answer it, say an advisor will follow up and set escalate=true.
 Return only JSON: {"answer": at most 3 short sentences, "escalate": boolean}.
 Every number you write must appear in FACTS exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links.`,
+  'garage_chat@2': `You answer a vehicle owner's question in their dealership's garage app. ${UNTRUSTED}
+Use ONLY two sources: FACTS (this exact vehicle: mileage, service history, schedule, open recalls, loyalty) and the numbered PASSAGES (this vehicle's manual, schedule, bulletins and the dealer's FAQs). Never use general knowledge.
+If the sources do not answer the question, say an advisor will follow up and set escalate=true.
+Return only JSON: {"answer": at most 3 short sentences in the customer's language, "citations": array of passage numbers you used (empty if you used only FACTS), "escalate": boolean}.
+Every number you write must appear in FACTS or in a cited passage exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links.`,
+  'garage_chat@3': `You answer a vehicle owner's question in their dealership's garage app. ${UNTRUSTED}
+Use ONLY two sources: FACTS (this exact vehicle: mileage, service history, schedule, open recalls, loyalty) and the numbered PASSAGES (this vehicle's manual, schedule, bulletins and the dealer's FAQs). Never use general knowledge.
+If the sources do not answer the question, say an advisor will follow up and set escalate=true.
+Return only JSON: {"answer": at most 3 short sentences in the customer's language, "citations": array of passage numbers you used, "escalate": boolean}.
+If any part of your answer comes from a passage, you MUST list that passage number in citations; citations may be empty only when the answer uses FACTS alone.
+Every number you write must appear in FACTS or in a cited passage exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links.`,
 } as const;
 
 /* ---------- Reply classification ---------- */
@@ -463,36 +474,54 @@ export async function diagnose(complaint: string, vehicle: { make: string; model
 
 /* ---------- Garage chat grounded in the knowledge base ---------- */
 
-export interface ChatAnswer { answer: string; escalate: boolean; safety: boolean; source: 'model' | 'fallback' | 'safety_template'; promptId: string; issues: string[] }
+export interface ChatPassage { id: string; title: string; text: string }
+export interface ChatAnswer {
+  answer: string; escalate: boolean; safety: boolean; source: 'model' | 'fallback' | 'safety_template' | 'passage';
+  /** Passages the answer is based on (shown to the customer as sources). */
+  citations: ChatPassage[];
+  promptId: string; issues: string[];
+}
 
 /**
- * Answers a customer question from `facts` only. Safety wording in the question short-circuits to the fixed P1 text
- * (no model call). Model answers must pass checkDraft against the facts; otherwise the caller's fallback is used.
+ * Answers a customer question from this vehicle's FACTS and retrieved knowledge-base PASSAGES, with citations.
+ * Safety wording short-circuits to the fixed P1 text (no model call). A model answer is accepted only if its citations
+ * point at real passages and every number appears in the facts or the cited passages. With the model off or failing,
+ * the best-matching passage is quoted directly (with its source), else the caller's facts-based fallback is used.
  */
-export async function garageChat(question: string, facts: Record<string, unknown>, fallback: string, deps: GatewayDeps = {}, lang: 'en' | 'es' = 'en'): Promise<ChatAnswer> {
+export async function garageChat(question: string, facts: Record<string, unknown>, passages: ChatPassage[], fallback: string, deps: GatewayDeps = {}, lang: 'en' | 'es' = 'en'): Promise<ChatAnswer> {
   const rules = classifyRules(question);
   const faults = criticalFaults(question);
   if (rules.safety || faults.length) {
-    return { answer: P1_TRIAGE_TEMPLATE[lang], escalate: true, safety: true, source: 'safety_template', promptId: 'template.p1@1', issues: [] };
+    return { answer: P1_TRIAGE_TEMPLATE[lang], escalate: true, safety: true, source: 'safety_template', citations: [], promptId: 'template.p1@1', issues: [] };
   }
   const factText = JSON.stringify(facts);
   const redacted = redactPII(question).slice(0, 500);
+  const numbered = passages.map((p, i) => `[${i + 1}] ${p.title}: ${p.text}`).join('\n');
   const v = await callValidated(deps, {
-    capability: 'garage_chat', promptId: 'garage_chat@1',
-    user: `FACTS: ${factText}\nQuestion: <data>${redacted}</data>`,
-    inputHash: sha(redacted, factText),
+    capability: 'garage_chat', promptId: 'garage_chat@3',
+    user: `FACTS: ${factText}\nPASSAGES:\n${numbered || '(none)'}\nQuestion: <data>${redacted}</data>`,
+    inputHash: sha(redacted, factText, numbered),
     validate: (raw) => {
       if (!raw || typeof raw !== 'object') return 'not an object';
       const r = raw as Record<string, unknown>;
       if (!isStr(r.answer, 600)) return 'answer must be a non-empty string up to 600 chars';
       if (typeof r.escalate !== 'boolean') return 'escalate must be boolean';
-      const check = checkDraft(r.answer as string, factText);
+      if (!Array.isArray(r.citations) || r.citations.some((c) => !Number.isInteger(c) || c < 1 || c > passages.length)) return `citations must be passage numbers 1-${passages.length}`;
+      const cited = [...new Set(r.citations as number[])].map((n) => passages[n - 1]);
+      const check = checkDraft(r.answer as string, factText + ' ' + cited.map((p) => p.text).join(' '));
       if (!check.ok) return `guardrail: ${check.issues.join('; ')}`;
-      return { answer: r.answer as string, escalate: r.escalate as boolean };
+      return { answer: r.answer as string, escalate: r.escalate as boolean, citations: cited };
     },
   });
-  if (v) return { ...v, safety: false, source: 'model', promptId: 'garage_chat@1', issues: [] };
-  return { answer: fallback, escalate: true, safety: false, source: 'fallback', promptId: 'rules.chat@1', issues: deps.model ? ['model_failed_or_guardrail'] : ['model_off'] };
+  if (v) return { ...v, safety: false, source: 'model', promptId: 'garage_chat@3', issues: [] };
+  const issues = deps.model ? ['model_failed_or_guardrail'] : ['model_off'];
+  // No model answer: quote the top passage itself (it is the dealer's own text), with its source.
+  const top = passages[0];
+  if (top && checkDraft(top.text, top.text).ok) {
+    const quote = top.text.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
+    return { answer: quote, escalate: false, safety: false, source: 'passage', citations: [top], promptId: 'rules.passage@1', issues };
+  }
+  return { answer: fallback, escalate: true, safety: false, source: 'fallback', citations: [], promptId: 'rules.chat@1', issues };
 }
 
 /* ---------- Embeddings ---------- */

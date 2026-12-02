@@ -2,14 +2,14 @@
 /** Customer reply page (capability link), TekOrbit styling. English and Spanish. Text replies and photo / sound uploads. */
 import { MessageSquare, Paperclip, Send, ShieldAlert } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Card, btn, cx, textarea } from '../ui/kit';
+import { Card, btn, cx, textarea, Logo } from '../ui/kit';
 
 const T = {
   en: {
     title: 'Reply to your dealer', msg: 'Your message', send: 'Send message', file: 'Add a photo or a short sound recording (optional)',
     upload: 'Upload', hint: (i: number, a: number) => `Photos up to ${i} MB, recordings up to ${a} MB.`, intro: (n: string, r: string, v: string) => `Hi ${n}, this is ${r} about your ${v}.`,
     safety: 'If your vehicle is unsafe to drive, do not drive it. Call 911 in an emergency.',
-    privacy: 'We remove photo location data. Photos are kept 90 days and recordings 30 days. Reply STOP by text to opt out of messages.',
+    privacy: 'We remove photo location data. Photos are kept 90 days and recordings 30 days. You can unsubscribe with the link in any email.',
     sent: 'Thanks. Your message was sent.', uploaded: 'Thanks. Your file was received.', empty: 'Please type a message first.', nofile: 'Please choose a file first.',
     toobig: 'That file is too large.', invalid: 'This link is invalid or has expired. Please contact the dealer directly.', fail: 'Something went wrong. Please try again.',
     sending: 'Sending…', dealer: 'Your dealer',
@@ -18,7 +18,7 @@ const T = {
     title: 'Responda a su concesionario', msg: 'Su mensaje', send: 'Enviar mensaje', file: 'Agregue una foto o una grabación corta de sonido (opcional)',
     upload: 'Subir', hint: (i: number, a: number) => `Fotos de hasta ${i} MB, grabaciones de hasta ${a} MB.`, intro: (n: string, r: string, v: string) => `Hola ${n}, le escribe ${r} sobre su ${v}.`,
     safety: 'Si su vehículo no es seguro, no lo conduzca. En una emergencia llame al 911.',
-    privacy: 'Eliminamos la ubicación de las fotos. Las fotos se guardan 90 días y las grabaciones 30 días. Responda STOP por mensaje de texto para no recibir más mensajes.',
+    privacy: 'Eliminamos la ubicación de las fotos. Las fotos se guardan 90 días y las grabaciones 30 días. Puede cancelar la suscripción con el enlace de cualquier correo.',
     sent: 'Gracias. Su mensaje fue enviado.', uploaded: 'Gracias. Recibimos su archivo.', empty: 'Escriba un mensaje primero.', nofile: 'Elija un archivo primero.',
     toobig: 'El archivo es demasiado grande.', invalid: 'Este enlace no es válido o ha caducado. Comuníquese directamente con el concesionario.', fail: 'Algo salió mal. Inténtelo de nuevo.',
     sending: 'Enviando…', dealer: 'Su concesionario',
@@ -89,7 +89,7 @@ export default function Reply({ token }: { token: string }) {
       }
       const out = await res.json().catch(() => ({}));
       setStatus({ msg: t.uploaded, kind: 'ok' });
-      setThread((th) => [...th, { who: 'you', text: `📎 ${f.name}` }, ...(out.triage?.message ? [{ who: 'dealer' as const, text: out.triage.message }] : [])]);
+      setThread((th) => [...th, { who: 'you', text: `Attached: ${f.name}` }, ...(out.triage?.message ? [{ who: 'dealer' as const, text: out.triage.message }] : [])]);
       if (fileRef.current) fileRef.current.value = '';
       setFileName('');
     });
@@ -97,8 +97,8 @@ export default function Reply({ token }: { token: string }) {
 
   return (
     <div className="min-h-screen">
-      <header className="h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#0B0F17]/90 backdrop-blur-md flex items-center gap-2.5">
-        <span className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-display font-bold text-sm shadow-sm">T</span>
+      <header className="h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#14181F]/90 backdrop-blur-md flex items-center gap-2.5">
+        <Logo size={32} />
         <span className="flex flex-col">
           <span className="text-sm font-bold tracking-tight font-display text-slate-900 dark:text-white leading-tight">{t.title}</span>
           <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">{info?.rooftop ?? 'TekOrbit'}</span>
@@ -115,7 +115,7 @@ export default function Reply({ token }: { token: string }) {
               <Card className="p-4 space-y-2" aria-live="polite">
                 {thread.map((m, i) => (
                   <div key={i} className={cx('flex', m.who === 'you' ? 'justify-end' : 'justify-start')}>
-                    <p className={cx('max-w-[85%] text-xs leading-relaxed px-4 py-2.5 rounded-2xl whitespace-pre-wrap', m.who === 'you' ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-slate-100 dark:bg-[#161D2B] text-slate-800 dark:text-slate-100 rounded-bl-sm')}>
+                    <p className={cx('max-w-[85%] text-xs leading-relaxed px-4 py-2.5 rounded-2xl whitespace-pre-wrap', m.who === 'you' ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-slate-100 dark:bg-[#1D232F] text-slate-800 dark:text-slate-100 rounded-bl-sm')}>
                       {m.who === 'dealer' ? <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">{t.dealer}</span> : null}{m.text}
                     </p>
                   </div>

@@ -1,0 +1,36 @@
+{
+  "name": "dms-simulator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stand-in for the dealer DMS (Tekion APC): fires signed webhooks at TekOrbit and receives appointment write-backs.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "init": "node scripts/init-env.mjs",
+    "dev": "NEXT_TELEMETRY_DISABLED=1 next dev -H 127.0.0.1 -p 8790",
+    "build": "NEXT_TELEMETRY_DISABLED=1 next build",
+    "start": "NEXT_TELEMETRY_DISABLED=1 next start -H 127.0.0.1 -p 8790",
+    "typecheck": "tsc --noEmit",
+    "start:public": "NEXT_TELEMETRY_DISABLED=1 next start -H 0.0.0.0 -p ${PORT:-8790}"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "lucide-react": "^1.85.0",
+    "next": "^16.4.6",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3"
+  }
+}

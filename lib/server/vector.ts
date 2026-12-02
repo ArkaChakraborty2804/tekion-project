@@ -1,129 +1,73 @@
 /**
- * Embedded vector store (spec Phase 1.2): in-process, zero-dependency cosine-similarity search.
+ * Vector store on pgvector (schema `knowledge`).
  *
- * The in-memory LocalVectorStore is the spec's class. PersistentVectorStore wraps it so entries survive restarts:
- * every upsert is written to SQLite (vector_entries, Float32 BLOB) and the memory index is rebuilt on load.
- * Embeddings from different models are never compared: each store is keyed by (tenant, collection, embedding model)
- * and rejects vectors whose dimension does not match.
- *
- * Scale: brute-force scan, O(n·d) per query. Fine to ~50k entries per tenant; beyond that use an ANN index
- * (sqlite-vec, pgvector). See docs/SHORTCUTS.md.
+ * Each row is one embedded passage, keyed by (tenant, collection, embedding model, id). Vectors from different
+ * embedding models are never compared: every query filters on the model. Similarity is cosine, served by an HNSW
+ * index. Optional make / model / year columns let callers restrict retrieval to passages about one vehicle.
  */
-import { all, run, type Db } from './db.ts';
-import { shared } from './shared.ts';
+import { all, get, run, toVector, type Db } from './db.ts';
 import { clock } from './clock.ts';
+import { EMBED_DIM } from './schema.ts';
 
-export interface VectorEntry {
+export interface VehicleTag { make?: string | null; vehicleModel?: string | null; year?: number | null }
+
+export interface VectorEntry<M = Record<string, unknown>> extends VehicleTag {
   id: string;
   text: string;
   embedding: number[];
-  metadata: {
-    vinPrefix: string;
-    model: string;
-    customerComplaint: string;
-    aiPredicted: string;
-    technicianDiagnosis: string;
-    technicianAction: string;
-    wasOverride: boolean;
-    laborCode: string;
-    date: string;
-  };
+  metadata: M;
 }
 
-export class LocalVectorStore {
-  private entries: VectorEntry[] = [];
+export interface VectorHit<M = Record<string, unknown>> { id: string; text: string; metadata: M; similarity: number }
 
-  public upsert(entry: VectorEntry): void {
-    const idx = this.entries.findIndex((e) => e.id === entry.id);
-    if (idx >= 0) this.entries[idx] = entry;
-    else this.entries.push(entry);
-  }
+export interface StoreKey { tenantId: string; collection: string; model: string }
 
-  public search(queryEmbedding: number[], topK = 3, filter?: (m: VectorEntry['metadata']) => boolean): Array<{ entry: VectorEntry; similarity: number }> {
-    const results: Array<{ entry: VectorEntry; similarity: number }> = [];
-    for (const e of this.entries) {
-      if (filter && !filter(e.metadata)) continue;
-      const sim = cosineSimilarity(queryEmbedding, e.embedding);
-      results.push({ entry: e, similarity: sim });
+export async function upsertVector<M>(db: Db, key: StoreKey, e: VectorEntry<M>): Promise<void> {
+  if (e.embedding.length !== EMBED_DIM) throw new Error(`embedding has ${e.embedding.length} dimensions, store expects ${EMBED_DIM}`);
+  await run(db, `INSERT INTO vector_entries (id, tenant_id, collection, model, text, embedding, metadata, make, vehicle_model, year, created_at)
+    VALUES (?,?,?,?,?,?::vector,?,?,?,?,?)
+    ON CONFLICT (tenant_id, collection, model, id) DO UPDATE SET text = EXCLUDED.text, embedding = EXCLUDED.embedding,
+      metadata = EXCLUDED.metadata, make = EXCLUDED.make, vehicle_model = EXCLUDED.vehicle_model, year = EXCLUDED.year`,
+    e.id, key.tenantId, key.collection, key.model, e.text, toVector(e.embedding), JSON.stringify(e.metadata),
+    e.make ?? null, e.vehicleModel ?? null, e.year ?? null, clock.iso());
+}
+
+export async function deleteVectors(db: Db, key: StoreKey, ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  return run(db, 'DELETE FROM vector_entries WHERE tenant_id = ? AND collection = ? AND model = ? AND id = ANY(?)',
+    key.tenantId, key.collection, key.model, ids);
+}
+
+export async function countVectors(db: Db, key: StoreKey): Promise<number> {
+  const r = await get<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM vector_entries WHERE tenant_id = ? AND collection = ? AND model = ?',
+    key.tenantId, key.collection, key.model);
+  return r?.n ?? 0;
+}
+
+/**
+ * Top-K nearest passages by cosine similarity. A vehicle filter keeps only passages tagged for that vehicle;
+ * untagged (generic) passages are included when `includeGeneric` is set.
+ */
+export async function searchVectors<M>(db: Db, key: StoreKey, query: number[], opts: { topK?: number; vehicle?: VehicleTag; includeGeneric?: boolean } = {}): Promise<VectorHit<M>[]> {
+  if (query.length !== EMBED_DIM) return [];
+  const where = ['tenant_id = ?', 'collection = ?', 'model = ?'];
+  const params: Array<string | number | null> = [key.tenantId, key.collection, key.model];
+  const v = opts.vehicle;
+  if (v) {
+    const parts: string[] = [];
+    const vp: Array<string | number> = [];
+    if (v.make) { parts.push('make = ?'); vp.push(v.make); }
+    if (v.vehicleModel) { parts.push('vehicle_model = ?'); vp.push(v.vehicleModel); }
+    if (v.year) { parts.push('(year IS NULL OR year = ?)'); vp.push(v.year); }
+    if (parts.length) {
+      where.push(opts.includeGeneric ? `((${parts.join(' AND ')}) OR make IS NULL)` : `(${parts.join(' AND ')})`);
+      params.push(...vp);
     }
-    return results.sort((a, b) => b.similarity - a.similarity).slice(0, topK);
   }
-
-  public get size(): number {
-    return this.entries.length;
-  }
-}
-
-/** Cosine similarity. Vectors of different length are incomparable (different models) and score 0. */
-export function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length !== b.length) return 0;
-  let dot = 0, normA = 0, normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom === 0 ? 0 : dot / denom;
-}
-
-const toBlob = (v: number[]): Uint8Array => new Uint8Array(Float32Array.from(v).buffer);
-const fromBlob = (b: Uint8Array): number[] => Array.from(new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4));
-
-/** SQLite-backed store for one (tenant, collection, embedding model). */
-export class PersistentVectorStore {
-  private readonly mem = new LocalVectorStore();
-  private dim: number | null = null;
-  private readonly db: Db;
-  readonly tenantId: string;
-  readonly collection: string;
-  readonly model: string;
-
-  private constructor(db: Db, tenantId: string, collection: string, model: string) {
-    this.db = db;
-    this.tenantId = tenantId;
-    this.collection = collection;
-    this.model = model;
-  }
-
-  static load(db: Db, tenantId: string, collection: string, model: string): PersistentVectorStore {
-    const s = new PersistentVectorStore(db, tenantId, collection, model);
-    for (const r of all<{ id: string; text: string; dim: number; embedding: Uint8Array; metadata: string }>(db,
-      'SELECT id, text, dim, embedding, metadata FROM vector_entries WHERE tenant_id = ? AND collection = ? AND model = ?', tenantId, collection, model)) {
-      s.dim ??= Number(r.dim);
-      s.mem.upsert({ id: r.id, text: r.text, embedding: fromBlob(r.embedding), metadata: JSON.parse(r.metadata) });
-    }
-    return s;
-  }
-
-  upsert(entry: VectorEntry): void {
-    if (entry.embedding.length === 0) throw new Error('empty embedding');
-    if (this.dim != null && entry.embedding.length !== this.dim) throw new Error(`embedding dimension ${entry.embedding.length} does not match store dimension ${this.dim}`);
-    this.dim ??= entry.embedding.length;
-    run(this.db, `INSERT INTO vector_entries (id, tenant_id, collection, model, dim, text, embedding, metadata, created_at) VALUES (?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(tenant_id, collection, model, id) DO UPDATE SET text = excluded.text, dim = excluded.dim, embedding = excluded.embedding, metadata = excluded.metadata`,
-      entry.id, this.tenantId, this.collection, this.model, entry.embedding.length, entry.text, toBlob(entry.embedding) as never, JSON.stringify(entry.metadata), clock.iso());
-    this.mem.upsert(entry);
-  }
-
-  search(queryEmbedding: number[], topK = 3, filter?: (m: VectorEntry['metadata']) => boolean): Array<{ entry: VectorEntry; similarity: number }> {
-    if (this.dim != null && queryEmbedding.length !== this.dim) return [];
-    return this.mem.search(queryEmbedding, topK, filter);
-  }
-
-  get size(): number {
-    return this.mem.size;
-  }
-}
-
-/** Process-wide cache of loaded stores, keyed by db handle + tenant + collection + model. */
-const cache = shared('vectorStores', () => new WeakMap<Db, Map<string, PersistentVectorStore>>());
-
-export function vectorStore(db: Db, tenantId: string, collection: string, model: string): PersistentVectorStore {
-  let m = cache.get(db);
-  if (!m) cache.set(db, (m = new Map()));
-  const key = `${tenantId}\u0000${collection}\u0000${model}`;
-  let s = m.get(key);
-  if (!s) m.set(key, (s = PersistentVectorStore.load(db, tenantId, collection, model)));
-  return s;
+  const q = toVector(query);
+  const rows = await all<{ id: string; text: string; metadata: string; similarity: number }>(db,
+    `SELECT id, text, metadata, 1 - (embedding <=> ?::vector) AS similarity FROM vector_entries
+     WHERE ${where.join(' AND ')} ORDER BY embedding <=> ?::vector LIMIT ?`,
+    q, ...params, q, opts.topK ?? 3);
+  return rows.map((r) => ({ id: r.id, text: r.text, metadata: JSON.parse(r.metadata) as M, similarity: Number(r.similarity) }));
 }

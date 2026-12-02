@@ -1,7 +1,7 @@
 'use client';
 /**
  * TekOrbit UI kit: cards, KPI tiles, pills, buttons, segmented controls and tables in one place, so every screen
- * shares the same dark executive look (slate surfaces, blue accent, display font for numbers and headings).
+ * shares the Tekion look: charcoal primary actions, teal accent (#00C3B4), #0A0C10 dark surfaces.
  */
 import { AlertTriangle, Car, CheckCircle2, OctagonAlert, type LucideIcon } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -12,7 +12,7 @@ export const cx = (...xs: Array<string | false | null | undefined>) => xs.filter
 
 export function Card({ children = null, className = '', as: As = 'div' }: { children?: ReactNode; className?: string; as?: 'div' | 'section' | 'article' }) {
   return (
-    <As className={cx('rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1422] shadow-sm dark:shadow-[0_4px_20px_-2px_rgba(0,0,0,0.4)]', className)}>
+    <As className={cx('rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14181F] shadow-sm dark:shadow-[0_4px_20px_-2px_rgba(0,0,0,0.4)]', className)}>
       {children}
     </As>
   );
@@ -67,7 +67,7 @@ export function Kpi({ label, value, icon: Icon, badge, badgeTone = 'emerald', no
       {note ? <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-2">{note}</p> : null}
     </>
   );
-  const cls = 'text-left rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1422] p-5 shadow-sm';
+  const cls = 'text-left rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14181F] p-5 shadow-sm';
   return onClick
     ? <button type="button" onClick={onClick} className={cx(cls, 'hover:border-blue-400/50 transition-colors cursor-pointer')}>{body}</button>
     : <div className={cls}>{body}</div>;
@@ -115,25 +115,25 @@ export const TIER_TONE: Record<string, Tone> = { P1: 'rose', P2: 'amber', P3: 'b
 /* ---------- buttons and inputs ---------- */
 
 export const btn = {
-  primary: 'inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer whitespace-nowrap shadow-sm disabled:opacity-50 disabled:cursor-not-allowed',
+  primary: 'inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#222630] hover:bg-black text-white dark:bg-[#00C3B4] dark:hover:bg-[#1ACDBF] dark:text-[#0A0C10] transition-colors cursor-pointer whitespace-nowrap shadow-sm disabled:opacity-50 disabled:cursor-not-allowed',
   success: 'inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer whitespace-nowrap shadow-sm disabled:opacity-50 disabled:cursor-not-allowed',
   secondary: 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed',
   danger: 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50',
   ghost: 'inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer disabled:opacity-50',
 };
 
-export const input = 'h-9 px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141B29] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500';
-export const textarea = 'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#141B29] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500';
+export const input = 'h-9 px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1D232F] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500';
+export const textarea = 'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1D232F] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500';
 
 export function Segmented<T extends string>({ options, value, onChange, label }: {
   options: Array<{ id: T; label: ReactNode }>; value: T; onChange: (v: T) => void; label: string;
 }) {
   return (
-    <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161D2B] border border-slate-200 dark:border-white/10" role="group" aria-label={label}>
+    <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#1D232F] border border-slate-200 dark:border-white/10" role="group" aria-label={label}>
       {options.map((o) => (
         <button key={o.id} type="button" aria-pressed={o.id === value} onClick={() => onChange(o.id)}
           className={cx('px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer',
-            o.id === value ? 'bg-white dark:bg-[#0E1422] text-slate-900 dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white')}>
+            o.id === value ? 'bg-white dark:bg-[#14181F] text-slate-900 dark:text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white')}>
           {o.label}
         </button>
       ))}
@@ -186,14 +186,14 @@ export function VehicleImage({ make, model, alt, className = '' }: { make: strin
   const label = alt ?? `${make} ${model}`;
   if (failed) {
     return (
-      <div role="img" aria-label={label} className={cx('flex flex-col items-center justify-center bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#161D2B] dark:to-[#0B0F17] text-slate-500', className)}>
+      <div role="img" aria-label={label} className={cx('flex flex-col items-center justify-center bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#1D232F] dark:to-[#14181F] text-slate-500', className)}>
         <Car className="w-8 h-8 opacity-75" aria-hidden="true" />
       </div>
     );
   }
   const src = vehicleImageFor(make, model);
   // The top-down sedan shot is letterboxed on the studio-dark background rather than cropped.
-  const fit = src.includes('topdown') ? className.replace('object-cover', 'object-contain bg-[#0B0F17] p-2') : className;
+  const fit = src.includes('topdown') ? className.replace('object-cover', 'object-contain bg-[#14181F] p-2') : className;
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} alt={label} onError={() => setFailed(true)} className={fit} />;
 }
@@ -204,7 +204,7 @@ export function Loading({ error }: { error: string | null }) {
   return error
     ? <Card className="p-5"><StatusText severity="critical" label={`Error: ${error}`} /></Card>
     : <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" aria-busy="true">
-        {[0, 1, 2, 3].map((i) => <div key={i} className="h-28 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0E1422] animate-pulse" />)}
+        {[0, 1, 2, 3].map((i) => <div key={i} className="h-28 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14181F] animate-pulse" />)}
       </div>;
 }
 
@@ -240,4 +240,17 @@ export const fmtDateTime = (s: string | null | undefined) => (s ? `${s.slice(0, 
 export const OPP_LABEL: Record<string, string> = {
   D1: 'Service due', D1_WINBACK: 'Win-back offer', D2_RECALL: 'Safety recall', D2_FOLLOWUP: 'Declined-work follow-up',
   D3: 'Accessory', D4: 'Warranty ending', D5: 'Insurance renewal', D6: 'Loan maturity · trade-in', D7: 'Review request',
+  D0_WELCOME: 'Welcome & onboarding', D6_EQUITY: 'Best trade-in window', D8_SEASONAL: 'Seasonal add-on',
 };
+
+/** TekOrbit mark: a car-sized dot on an orbit, in Tekion teal. */
+export function Logo({ size = 32, className = '' }: { size?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className={className}>
+      <rect width="32" height="32" rx="8" fill="#0A0C10" />
+      <ellipse cx="16" cy="16" rx="10.5" ry="6" fill="none" stroke="#00C3B4" strokeWidth="2" transform="rotate(-28 16 16)" />
+      <circle cx="16" cy="16" r="3.2" fill="#FFFBF7" />
+      <circle cx="24.6" cy="11.2" r="2.2" fill="#00C3B4" />
+    </svg>
+  );
+}

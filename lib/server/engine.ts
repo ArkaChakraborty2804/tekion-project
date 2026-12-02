@@ -9,11 +9,13 @@ import { clock, daysBetween } from './clock.ts';
 import { audit } from './audit.ts';
 import { evaluatePolicy, sendPlan, type PolicyInput, type Tier } from './policy.ts';
 import { checkDraft } from './ai.ts';
-import { vehicleRoadmap, estimateMiles, fmtMiles, SCHEDULE_SOURCE_NOTE } from './knowledge.ts';
+import { vehicleRoadmap, estimateMiles, equityPeak, fmtMiles, SCHEDULE_SOURCE_NOTE } from './knowledge.ts';
 import { calculateChurnRisk, churnFeatures, WINBACK_VOUCHER } from './churn.ts';
 import { recordTechnicianStory, validateTechnicianStory } from './feedback.ts';
 import type { ModelProvider } from './providers.ts';
-import { dispatchQueued, enqueueOutbound, latestConsents, nonSafetySends, type Provider } from './channel.ts';
+import { enqueueOutbound, latestConsents, nonSafetySends, recordConsent, type Channel, type ConsentPurpose } from './channel.ts';
+import { kick, kickSoon, workersRunning } from './workers.ts';
+import { revokeJourneyLinks } from './links.ts';
 import type { RecallService } from './recall.ts';
 import type { Config } from './config.ts';
 import type { EventRow, RoClosedPayload } from './events.ts';
@@ -25,19 +27,32 @@ export interface Rules {
   loan: { windowDays: number; avgTicket: number };
   review: { minDays: number; maxDays: number; minCsat: number; avgTicket: number };
   accessory: { avgTicket: number };
+  /** Types that may send without an advisor once earned (see AUTO_SEND_ALLOWED). */
   autoSendTypes: string[];
+  /** Advisor approvals of a type needed before that type may auto-send. */
   autoSendMinManual: number;
+  /** Dealer kill switch: false stops all auto-sending immediately. */
+  autoSendEnabled: boolean;
 }
+
+/**
+ * Earned autonomy: only routine, low-risk types can ever auto-send. Recalls, problems, declined-work follow-ups,
+ * warranty, insurance, trade-in and win-back offers always need an advisor.
+ */
+export const AUTO_SEND_ALLOWED = ['D0_WELCOME', 'D1', 'D7'] as const;
+/** Auto-sending of a type pauses when this many complaints or opt-outs follow its auto-sent messages in 30 days. */
+export const AUTONOMY_DOWNGRADE_THRESHOLD = 3;
 
 export const DEFAULT_RULES: Rules = {
   service: { intervalDays: 180, intervalMiles: 6000, dueWindowDays: 14, avgTicket: 320 },
-  warranty: { windowDays: 60, avgTicket: 1800 },
+  warranty: { windowDays: 30, avgTicket: 1800 },
   insurance: { windowDays: 60, avgTicket: 900 },
   loan: { windowDays: 90, avgTicket: 2500 },
   review: { minDays: 3, maxDays: 21, minCsat: 4, avgTicket: 0 },
   accessory: { avgTicket: 150 },
-  autoSendTypes: [],
+  autoSendTypes: ['D0_WELCOME', 'D1', 'D7'],
   autoSendMinManual: 20,
+  autoSendEnabled: true,
 };
 
 /** Guardrails on dealer tuning (HLD 01 §4): bounded ranges; cap, P1 and consent are not configurable. */
@@ -50,19 +65,19 @@ export function validateRules(r: Rules): string[] {
   range('service.intervalMiles', r.service.intervalMiles, 1000, 15000);
   range('service.dueWindowDays', r.service.dueWindowDays, 1, 30);
   range('review.minCsat', r.review.minCsat, 1, 5);
-  if (r.autoSendTypes.some((t) => !['D1', 'D3', 'D4', 'D5', 'D6', 'D7'].includes(t))) errs.push('autoSendTypes may only contain D1,D3-D7 (recall and problem messages are never automated)');
+  if (r.autoSendTypes.some((t) => !(AUTO_SEND_ALLOWED as readonly string[]).includes(t))) errs.push(`autoSendTypes may only contain ${AUTO_SEND_ALLOWED.join(', ')} (safety, money and relationship messages always need an advisor)`);
   return errs;
 }
 
-export function loadRules(db: Db, tenantId: string): { id: string; version: number; rules: Rules } {
-  const row = get<{ id: string; version: number; body: string }>(db,
+export async function loadRules(db: Db, tenantId: string): Promise<{ id: string; version: number; rules: Rules }> {
+  const row = await get<{ id: string; version: number; body: string }>(db,
     `SELECT id, version, body FROM rule_versions WHERE tenant_id = ? AND status = 'published' ORDER BY version DESC LIMIT 1`, tenantId);
   if (!row) return { id: 'defaults', version: 0, rules: DEFAULT_RULES };
   return { id: row.id, version: row.version, rules: { ...DEFAULT_RULES, ...JSON.parse(row.body) } };
 }
 
-/** ai: vendor model provider (Gemini/OpenAI), or null when AI_PROVIDER=off. Never called inside handleEvent (sync tx). */
-export interface Ctx { db: Db; cfg: Config; recall: RecallService; provider: Provider; ai?: ModelProvider | null }
+/** ai: the Gemini model provider, or null when AI_PROVIDER=off. Never called inside handleEvent (sync tx). */
+export interface Ctx { db: Db; cfg: Config; recall: RecallService; channel: Channel; ai?: ModelProvider | null }
 
 type OwnRow = {
   id: string; tenant_id: string; rooftop_id: string; vin: string; customer_id: string; state: string; started_at: string;
@@ -88,117 +103,197 @@ const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
 
 /* ---------- entity upserts ---------- */
 
-export function upsertCustomer(ctx: Ctx, tenantId: string, rooftopId: string, partyId: string, c: { name: string; phone?: string; email?: string; language?: string; tz?: string }): string {
-  const existing = get<{ id: string }>(ctx.db, 'SELECT id FROM customers WHERE tenant_id = ? AND party_id = ?', tenantId, partyId);
+export async function upsertCustomer(ctx: Ctx, tenantId: string, rooftopId: string, partyId: string, c: { name: string; phone?: string; email?: string; language?: string; tz?: string }): Promise<string> {
+  const existing = await get<{ id: string }>(ctx.db, 'SELECT id FROM customers WHERE tenant_id = ? AND party_id = ?', tenantId, partyId);
   const phone = c.phone ? normPhone(c.phone) : null;
   if (existing) {
-    run(ctx.db, `UPDATE customers SET full_name = ?, phone = COALESCE(?, phone), phone_hash = COALESCE(?, phone_hash), email = COALESCE(?, email), language = COALESCE(?, language), tz = COALESCE(?, tz) WHERE id = ?`,
+    await run(ctx.db, `UPDATE customers SET full_name = ?, phone = COALESCE(?, phone), phone_hash = COALESCE(?, phone_hash), email = COALESCE(?, email), language = COALESCE(?, language), tz = COALESCE(?, tz) WHERE id = ?`,
       c.name, phone, phone ? phoneHash(ctx.cfg, phone) : null, c.email ?? null, c.language ?? null, c.tz ?? null, existing.id);
     return existing.id;
   }
   const id = randomUUID();
-  const rooftop = get<RoofRow>(ctx.db, 'SELECT * FROM rooftops WHERE id = ?', rooftopId);
-  run(ctx.db, `INSERT INTO customers (id, tenant_id, rooftop_id, party_id, full_name, phone, email, language, tz, phone_hash, created_at)
+  const rooftop = await get<RoofRow>(ctx.db, 'SELECT * FROM rooftops WHERE id = ?', rooftopId);
+  await run(ctx.db, `INSERT INTO customers (id, tenant_id, rooftop_id, party_id, full_name, phone, email, language, tz, phone_hash, created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, tenantId, rooftopId, partyId, c.name, phone, c.email ?? null, c.language ?? 'en',
     c.tz ?? rooftop?.tz ?? 'UTC', phone ? phoneHash(ctx.cfg, phone) : null, clock.iso());
   return id;
 }
 
-export function upsertVehicle(ctx: Ctx, tenantId: string, v: Partial<VehRow> & { vin: string }): void {
-  const cur = get<VehRow>(ctx.db, 'SELECT * FROM vehicles WHERE vin = ?', v.vin);
+/**
+ * Mileage velocity: miles per year measured from two odometer readings at least 14 days apart, smoothed 70/30 with the
+ * previous rate and clamped to a plausible range. Returns null when the readings cannot give a rate.
+ */
+export function mileageVelocity(prev: { odometer: number | null; odometer_at: string | null; annual_miles: number }, odometer: number, at: string): number | null {
+  if (prev.odometer == null || !prev.odometer_at) return null;
+  const days = (new Date(at).getTime() - new Date(prev.odometer_at).getTime()) / 86_400_000;
+  if (days < 14 || odometer < prev.odometer) return null;
+  const measured = ((odometer - prev.odometer) / days) * 365;
+  return Math.round(Math.min(40_000, Math.max(2_000, 0.7 * measured + 0.3 * prev.annual_miles)));
+}
+
+export async function upsertVehicle(ctx: Ctx, tenantId: string, v: Partial<VehRow> & { vin: string }): Promise<void> {
+  const cur = await get<VehRow>(ctx.db, 'SELECT * FROM vehicles WHERE vin = ?', v.vin);
   if (cur) {
-    run(ctx.db, `UPDATE vehicles SET odometer = COALESCE(?, odometer), odometer_at = COALESCE(?, odometer_at),
+    // Only a newer reading moves the odometer (events can arrive out of order); it also updates the driving rate.
+    const newer = v.odometer != null && v.odometer_at != null && (!cur.odometer_at || v.odometer_at > cur.odometer_at);
+    const rate = newer ? mileageVelocity(cur, v.odometer!, v.odometer_at!) : null;
+    await run(ctx.db, `UPDATE vehicles SET odometer = ?, odometer_at = ?, annual_miles = ?,
       warranty_end_date = COALESCE(?, warranty_end_date), warranty_end_miles = COALESCE(?, warranty_end_miles),
       loan_end_date = COALESCE(?, loan_end_date), insurance_renewal_date = COALESCE(?, insurance_renewal_date) WHERE vin = ?`,
-      v.odometer ?? null, v.odometer_at ?? null, v.warranty_end_date ?? null, v.warranty_end_miles ?? null,
-      v.loan_end_date ?? null, v.insurance_renewal_date ?? null, v.vin);
+      newer ? v.odometer! : cur.odometer, newer ? v.odometer_at! : cur.odometer_at, rate ?? cur.annual_miles,
+      v.warranty_end_date ?? null, v.warranty_end_miles ?? null, v.loan_end_date ?? null, v.insurance_renewal_date ?? null, v.vin);
     return;
   }
-  run(ctx.db, `INSERT INTO vehicles (vin, tenant_id, make, model, year, odometer, odometer_at, warranty_end_date, warranty_end_miles, loan_end_date, insurance_renewal_date, annual_miles)
+  await run(ctx.db, `INSERT INTO vehicles (vin, tenant_id, make, model, year, odometer, odometer_at, warranty_end_date, warranty_end_miles, loan_end_date, insurance_renewal_date, annual_miles)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, v.vin, tenantId, v.make ?? 'Unknown', v.model ?? 'Unknown', v.year ?? 0,
     v.odometer ?? null, v.odometer_at ?? null, v.warranty_end_date ?? null, v.warranty_end_miles ?? null,
     v.loan_end_date ?? null, v.insurance_renewal_date ?? null, 12000);
 }
 
+/**
+ * Consent captured by the DMS at the point of sale (`customer.consents` on deal.funded). Service consent also covers
+ * safety notices. Recorded only when it differs from the customer's latest consent, so replays add nothing.
+ */
+async function recordSaleConsents(ctx: Ctx, tenantId: string, customerId: string, c: unknown): Promise<void> {
+  if (!c || typeof c !== 'object') return;
+  const given = c as { service?: unknown; marketing?: unknown };
+  const latest = await latestConsents(ctx.db, tenantId, customerId);
+  const want: Array<[ConsentPurpose, unknown]> = [['service', given.service], ['safety_recall', given.service], ['marketing', given.marketing]];
+  for (const [purpose, v] of want) {
+    if (typeof v !== 'boolean') continue;
+    const type = v ? 'granted' : 'revoked';
+    if (latest[purpose] !== type) await recordConsent(ctx.db, tenantId, customerId, purpose, type, 'dms_sale');
+  }
+}
+
+/** How long the planner waits after an event so a burst of events about the same car is planned once. */
+export const PLAN_DEBOUNCE_MS = 3000;
+
+/**
+ * Plans an ownership after an event. With the workers running, the ownership is marked due and the evaluate worker
+ * runs once after PLAN_DEBOUNCE_MS, so a DMS sending a car's history in a burst (sale, then service, then today's
+ * mileage) is planned on the complete picture, never on a half-delivered one. Without workers (CLI, eval, tests)
+ * the ownership is planned immediately.
+ */
+async function planSoon(ctx: Ctx, ownershipId: string): Promise<void> {
+  if (!workersRunning()) return evaluateOwnership(ctx, ownershipId);
+  await run(ctx.db, 'UPDATE ownerships SET next_check_at = ? WHERE id = ?', clock.iso(), ownershipId);
+  kickSoon('evaluate', PLAN_DEBOUNCE_MS);
+}
+
+/**
+ * Ends a journey (car sold, traded in, or ownership ended in the DMS) and protects the previous owner's privacy:
+ * every capability link for the journey is revoked, so their Digital Garage stops showing the car (whose mileage and
+ * recalls now belong to the new owner), and drafts still waiting for approval are withdrawn.
+ */
+export async function endOwnership(ctx: Ctx, ownershipId: string, state: 'sold' | 'closed', reason: string, actor: string): Promise<void> {
+  const own = await get<{ tenant_id: string }>(ctx.db, 'SELECT tenant_id FROM ownerships WHERE id = ?', ownershipId);
+  if (!own) return;
+  const now = clock.iso();
+  await run(ctx.db, `UPDATE ownerships SET state = ?, ended_at = ?, end_reason = ?, next_check_at = NULL, updated_at = ?, version = version + 1 WHERE id = ?`,
+    state, now, reason, now, ownershipId);
+  const withdrawn = await run(ctx.db, `UPDATE opportunities SET status = 'expired', suppressed_by = ?, updated_at = ? WHERE ownership_id = ? AND status IN ('candidate','pending_approval')`,
+    `ownership: ${state} (${reason})`, now, ownershipId);
+  const links = await revokeJourneyLinks(ctx.db, own.tenant_id, ownershipId, actor);
+  await audit(ctx.db, own.tenant_id, actor, `ownership.${state}`, ownershipId, { reason, withdrawnDrafts: withdrawn, revokedLinks: links });
+}
+
 /** One open ownership per VIN. A different customer on the same VIN flags the old record, never silently overwrites. */
-export function ensureOwnership(ctx: Ctx, tenantId: string, rooftopId: string, vin: string, customerId: string, startedAt: string, mode: 'deal' | 'ro'): string {
-  const open = get<OwnRow>(ctx.db, `SELECT * FROM ownerships WHERE vin = ? AND state IN ('active','snoozed','dormant','possibly_sold')`, vin);
+export async function ensureOwnership(ctx: Ctx, tenantId: string, rooftopId: string, vin: string, customerId: string, startedAt: string, mode: 'deal' | 'ro'): Promise<string> {
+  const open = await get<OwnRow>(ctx.db, `SELECT * FROM ownerships WHERE vin = ? AND state IN ('active','snoozed','dormant','possibly_sold')`, vin);
   if (open && open.customer_id === customerId) return open.id;
   let state: 'active' | 'possibly_sold' = 'active';
   if (open) {
     if (mode === 'deal') {
-      run(ctx.db, `UPDATE ownerships SET state = 'sold', ended_at = ?, end_reason = 'deal_funded_new_owner', updated_at = ?, version = version + 1 WHERE id = ?`, clock.iso(), clock.iso(), open.id);
-      audit(ctx.db, tenantId, 'system:engine', 'ownership.sold', open.id, { reason: 'deal_funded_new_owner' });
+      await endOwnership(ctx, open.id, 'sold', 'deal_funded_new_owner', 'system:engine');
     } else {
-      run(ctx.db, `UPDATE ownerships SET state = 'possibly_sold', updated_at = ?, version = version + 1 WHERE id = ?`, clock.iso(), open.id);
+      await run(ctx.db, `UPDATE ownerships SET state = 'possibly_sold', updated_at = ?, version = version + 1 WHERE id = ?`, clock.iso(), open.id);
       state = 'possibly_sold';
-      caseFor(ctx, tenantId, rooftopId, open.id, customerId, 'callback', 'P2', `VIN ${vin} seen on a repair order for a different customer. Confirm the sale before contacting.`);
+      await caseFor(ctx, tenantId, rooftopId, open.id, customerId, 'callback', 'P2', `VIN ${vin} seen on a repair order for a different customer. Confirm the sale before contacting.`);
     }
   }
   const id = randomUUID();
-  run(ctx.db, `INSERT INTO ownerships (id, tenant_id, rooftop_id, vin, customer_id, state, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?)`,
+  await run(ctx.db, `INSERT INTO ownerships (id, tenant_id, rooftop_id, vin, customer_id, state, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?)`,
     id, tenantId, rooftopId, vin, customerId, state, startedAt, clock.iso());
   return id;
 }
 
-export function caseFor(ctx: Ctx, tenantId: string, rooftopId: string, ownershipId: string | null, customerId: string, kind: 'safety' | 'problem' | 'callback' | 'question', priority: string, summary: string, body = ''): string {
+export async function caseFor(ctx: Ctx, tenantId: string, rooftopId: string, ownershipId: string | null, customerId: string, kind: 'safety' | 'problem' | 'callback' | 'question', priority: string, summary: string, body = ''): Promise<string> {
   const id = randomUUID();
-  run(ctx.db, `INSERT INTO cases (id, tenant_id, rooftop_id, ownership_id, customer_id, kind, priority, status, summary, body, created_at)
+  await run(ctx.db, `INSERT INTO cases (id, tenant_id, rooftop_id, ownership_id, customer_id, kind, priority, status, summary, body, created_at)
     VALUES (?,?,?,?,?,?,?, 'open', ?, ?, ?)`, id, tenantId, rooftopId, ownershipId, customerId, kind, priority, summary, body, clock.iso());
-  audit(ctx.db, tenantId, 'system:engine', 'case.opened', id, { kind, priority });
+  await audit(ctx.db, tenantId, 'system:engine', 'case.opened', id, { kind, priority });
   return id;
 }
 
 /* ---------- event handling (called from the pump, one transaction per event) ---------- */
 
-export function handleEvent(ctx: Ctx, ev: EventRow): void {
+export async function handleEvent(ctx: Ctx, ev: EventRow): Promise<void> {
   const p = JSON.parse(ev.payload) as Record<string, any>;
   const tenantId = ev.tenant_id;
-  const rooftopId = (p.rooftop_id as string) ?? (get<{ id: string }>(ctx.db, 'SELECT id FROM rooftops WHERE tenant_id = ? ORDER BY id LIMIT 1', tenantId)?.id as string);
-  if (!rooftopId) throw new Error('no rooftop for tenant');
+  const rooftopId = p.rooftop_id
+    ? (await get<{ id: string }>(ctx.db, 'SELECT id FROM rooftops WHERE id = ? AND tenant_id = ?', String(p.rooftop_id), tenantId))?.id
+    : (await get<{ id: string }>(ctx.db, 'SELECT id FROM rooftops WHERE tenant_id = ? ORDER BY id LIMIT 1', tenantId))?.id;
+  if (!rooftopId) throw new Error(`unknown rooftop ${p.rooftop_id ?? '(none)'} for tenant ${tenantId}`);
   switch (ev.type) {
     case 'deal.funded': {
-      upsertVehicle(ctx, tenantId, { vin: p.vin, make: p.make, model: p.model, year: p.year, odometer: p.odometer, odometer_at: p.sold_at, warranty_end_date: p.warranty_end_date, warranty_end_miles: p.warranty_end_miles, loan_end_date: p.loan_end_date, insurance_renewal_date: p.insurance_renewal_date });
-      const customerId = upsertCustomer(ctx, tenantId, rooftopId, p.customer_party_id, p.customer);
-      const ownId = ensureOwnership(ctx, tenantId, rooftopId, p.vin, customerId, p.sold_at, 'deal');
-      run(ctx.db, `UPDATE ownerships SET state = 'active', updated_at = ? WHERE id = ? AND state = 'possibly_sold'`, clock.iso(), ownId);
-      evaluateOwnership(ctx, ownId);
+      await upsertVehicle(ctx, tenantId, { vin: p.vin, make: p.make, model: p.model, year: p.year, odometer: p.odometer, odometer_at: p.sold_at, warranty_end_date: p.warranty_end_date, warranty_end_miles: p.warranty_end_miles, loan_end_date: p.loan_end_date, insurance_renewal_date: p.insurance_renewal_date });
+      const customerId = await upsertCustomer(ctx, tenantId, rooftopId, p.customer_party_id, p.customer);
+      await recordSaleConsents(ctx, tenantId, customerId, p.customer?.consents);
+      const ownId = await ensureOwnership(ctx, tenantId, rooftopId, p.vin, customerId, p.sold_at, 'deal');
+      await run(ctx.db, `UPDATE ownerships SET state = 'active', updated_at = ? WHERE id = ? AND state = 'possibly_sold'`, clock.iso(), ownId);
+      await planSoon(ctx, ownId);
       return;
     }
     case 'ro.closed': {
       const ro = p as RoClosedPayload;
-      const customerId = upsertCustomer(ctx, tenantId, rooftopId, ro.customer_party_id, ro.customer ?? { name: 'Customer' });
-      upsertVehicle(ctx, tenantId, { vin: ro.vin, make: ro.make, model: ro.model, year: ro.year, odometer: ro.odometer, odometer_at: ro.closed_at });
-      const ownId = ensureOwnership(ctx, tenantId, rooftopId, ro.vin, customerId, ro.closed_at, 'ro');
+      const customerId = await upsertCustomer(ctx, tenantId, rooftopId, ro.customer_party_id, ro.customer ?? { name: 'Customer' });
+      await upsertVehicle(ctx, tenantId, { vin: ro.vin, make: ro.make, model: ro.model, year: ro.year, odometer: ro.odometer, odometer_at: ro.closed_at });
+      const ownId = await ensureOwnership(ctx, tenantId, rooftopId, ro.vin, customerId, ro.closed_at, 'ro');
       const declined = JSON.stringify((ro.declined ?? []).map((d) => d.item).slice(0, 5));
-      run(ctx.db, `UPDATE ownerships SET last_service_at = ?, last_service_odometer = ?, last_ro_csat = ?, last_declined = ?,
+      await run(ctx.db, `UPDATE ownerships SET last_service_at = ?, last_service_odometer = ?, last_ro_csat = ?, last_declined = ?,
         updated_at = ?, version = version + 1 WHERE id = ?`,
         ro.closed_at, ro.odometer ?? null, ro.csat ?? null, declined, clock.iso(), ownId);
       const roId = String(ro.ro_id ?? ev.source_event_id);
-      run(ctx.db, `INSERT OR IGNORE INTO ro_history (id, tenant_id, rooftop_id, ownership_id, vin, ro_id, closed_at, odometer, csat, declined, created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`, randomUUID(), tenantId, rooftopId, ownId, ro.vin, roId, ro.closed_at, ro.odometer ?? null, ro.csat ?? null, declined, clock.iso());
+      if (ro.recalls_completed?.length) await ctx.recall.closeRecalls(tenantId, ro.vin, ro.recalls_completed.map(String));
+      await run(ctx.db, `INSERT INTO ro_history (id, tenant_id, rooftop_id, ownership_id, vin, ro_id, closed_at, odometer, csat, declined, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, randomUUID(), tenantId, rooftopId, ownId, ro.vin, roId, ro.closed_at, ro.odometer ?? null, ro.csat ?? null, declined, clock.iso());
       // Closed loop (spec Phase 2): persist the technician story atomically with the RO; embedding happens async.
       if (ro.technician_story !== undefined && ro.technician_story !== null) {
         const story = validateTechnicianStory(ro.technician_story);
         if (typeof story === 'string') {
           // A malformed story must not dead-letter the RO itself: record the rejection and continue.
-          audit(ctx.db, tenantId, 'system:closed_loop', 'technician_story.rejected', roId, { error: story });
+          await audit(ctx.db, tenantId, 'system:closed_loop', 'technician_story.rejected', roId, { error: story });
         } else {
-          const veh = get<{ make: string; model: string }>(ctx.db, 'SELECT make, model FROM vehicles WHERE vin = ?', ro.vin);
-          recordTechnicianStory(ctx.db, { tenantId, rooftopId, roId, vin: ro.vin, make: veh?.make ?? ro.make ?? 'Unknown', model: veh?.model ?? ro.model ?? 'Unknown', closedAt: ro.closed_at }, story);
+          const veh = await get<{ make: string; model: string }>(ctx.db, 'SELECT make, model FROM vehicles WHERE vin = ?', ro.vin);
+          await recordTechnicianStory(ctx.db, { tenantId, rooftopId, roId, vin: ro.vin, make: veh?.make ?? ro.make ?? 'Unknown', model: veh?.model ?? ro.model ?? 'Unknown', closedAt: ro.closed_at }, story);
         }
       }
-      evaluateOwnership(ctx, ownId);
+      await planSoon(ctx, ownId);
       return;
     }
     case 'vehicle.updated': {
-      upsertVehicle(ctx, tenantId, { vin: p.vin, odometer: p.odometer, odometer_at: p.odometer_at, warranty_end_date: p.warranty_end_date, warranty_end_miles: p.warranty_end_miles, loan_end_date: p.loan_end_date, insurance_renewal_date: p.insurance_renewal_date });
-      for (const o of all<{ id: string }>(ctx.db, `SELECT id FROM ownerships WHERE vin = ? AND state IN ('active','snoozed','dormant')`, p.vin)) evaluateOwnership(ctx, o.id);
+      await upsertVehicle(ctx, tenantId, { vin: p.vin, odometer: p.odometer, odometer_at: p.odometer_at, warranty_end_date: p.warranty_end_date, warranty_end_miles: p.warranty_end_miles, loan_end_date: p.loan_end_date, insurance_renewal_date: p.insurance_renewal_date });
+      for (const o of await all<{ id: string }>(ctx.db, `SELECT id FROM ownerships WHERE vin = ? AND state IN ('active','snoozed','dormant')`, p.vin)) await planSoon(ctx, o.id);
+      return;
+    }
+    case 'recall.issued': {
+      // The DMS / manufacturer names the exact VINs affected: these are confirmed (P1) findings.
+      const item = { campaign: String(p.campaign ?? ''), component: String(p.component ?? ''), summary: String(p.summary ?? ''), remedy: String(p.remedy ?? '') };
+      if (!item.campaign || !Array.isArray(p.vins)) throw new Error('recall.issued requires campaign and vins[]');
+      const vins = (p.vins as unknown[]).map(String).slice(0, 10_000);
+      for (const o of await all<{ id: string; vin: string }>(ctx.db,
+        `SELECT id, vin FROM ownerships WHERE tenant_id = ? AND vin = ANY(?) AND state IN ('active','snoozed','dormant','possibly_sold')`, tenantId, vins)) {
+        await ctx.recall.record(tenantId, o.vin, item, 'vin', 'dms');
+        await planSoon(ctx, o.id);
+      }
+      await audit(ctx.db, tenantId, 'system:recalls', 'recall.issued', item.campaign, { vins: vins.length });
       return;
     }
     case 'ownership.ended': {
-      run(ctx.db, `UPDATE ownerships SET state = 'closed', ended_at = ?, end_reason = ?, updated_at = ?, version = version + 1 WHERE vin = ? AND state IN ('active','snoozed','dormant','possibly_sold')`,
-        clock.iso(), String(p.reason ?? 'unknown'), clock.iso(), p.vin);
+      for (const o of await all<{ id: string }>(ctx.db, `SELECT id FROM ownerships WHERE vin = ? AND state IN ('active','snoozed','dormant','possibly_sold')`, p.vin)) {
+        await endOwnership(ctx, o.id, 'closed', String(p.reason ?? 'ownership_ended'), 'system:engine');
+      }
       return;
     }
     default:
@@ -212,17 +307,21 @@ export function estimateOdometer(v: VehRow, now: Date): { miles: number | null; 
   return estimateMiles(v.odometer, v.odometer_at, v.annual_miles, now);
 }
 
-export function generateCandidates(own: OwnRow, veh: VehRow, rules: Rules, now: Date, recall: Array<{ campaign: string; component: string; summary: string }>, rooftopName: string): Candidate[] {
+export function generateCandidates(own: OwnRow, veh: VehRow, rules: Rules, now: Date, recall: Array<{ campaign: string; component: string; summary: string; confirmation?: 'model' | 'vin' }>, rooftopName: string): Candidate[] {
   const out: Candidate[] = [];
   const base = { ruleId: 'rules@1' };
   const est = estimateOdometer(veh, now);
   const facts = (extra: Record<string, string | number>) => ({ vehicle: `${veh.year} ${veh.make} ${veh.model}`, dealer: rooftopName, ...extra });
 
-  // Recall: P1, safety purpose, never bundled.
+  // Recall: safety purpose, never bundled. Confirmed for this VIN by the DMS -> P1, sent immediately with an advisor case.
+  // Listed by NHTSA for the model only -> P2, an advisor checks whether this car is affected before the notice goes out.
   for (const r of recall) {
-    out.push({ ...base, type: 'D2_RECALL', need: 'C_SAFETY_RECALL', tier: 'P1', score: 1e6, purpose: 'safety_recall',
-      dedupeKey: `recall:${r.campaign}`, dueAt: now, expiresAt: null, reason: `Open recall ${r.campaign} on this VIN (${r.component}).`,
-      facts: facts({ campaign: r.campaign, component: r.component }) });
+    const confirmed = (r.confirmation ?? 'vin') === 'vin';
+    out.push({ ...base, type: 'D2_RECALL', need: 'C_SAFETY_RECALL', tier: confirmed ? 'P1' : 'P2', score: 1e6, purpose: 'safety_recall',
+      dedupeKey: `recall:${r.campaign}`, dueAt: now, expiresAt: null,
+      reason: confirmed ? `Open recall ${r.campaign} confirmed for this VIN (${r.component}).`
+        : `NHTSA lists recall ${r.campaign} (${r.component}) for the ${veh.year} ${veh.make} ${veh.model}; confirm this VIN is affected before sending.`,
+      facts: facts({ campaign: r.campaign, component: r.component, confirmation: confirmed ? 'vin' : 'model' }) });
   }
 
   // Service due. Primary: the vehicle's OEM maintenance milestone (knowledge.ts). Fallback: dealer time/mileage interval.
@@ -262,7 +361,23 @@ export function generateCandidates(own: OwnRow, veh: VehRow, rules: Rules, now: 
         facts: facts({ dueDate: dateOnly(dueByTime), lastService: dateOnly(lastSvc) }) });
     }
   }
+  // Welcome & onboarding (month 0): the first message of a new journey, pointing to the Digital Garage.
+  if (daysBetween(new Date(own.started_at), now) <= 30 && daysBetween(new Date(own.started_at), now) >= 0) {
+    const first = roadmap.items.find((i) => i.status === 'upcoming' || i.status === 'due') ?? null;
+    out.push({ ...base, type: 'D0_WELCOME', need: 'C0_ONBOARDING', tier: 'P3', score: 500, purpose: 'service',
+      dedupeKey: `D0:${own.id}`, dueAt: now, expiresAt: addDays(new Date(own.started_at), 30),
+      reason: 'New ownership: welcome and Digital Garage onboarding.',
+      facts: facts(first ? { firstService: first.milestone.title } : {}) });
+  }
+
   if (svcKey) {
+    // Seasonal add-on (D8): offered only alongside a service visit, never on its own.
+    const season = seasonFor(now);
+    if (season) {
+      out.push({ ...base, type: 'D8_SEASONAL', need: 'C8_SEASONAL', tier: 'P4', score: 60 * svcConf, purpose: 'marketing:seasonal',
+        dedupeKey: `D8:${svcKey}:${season.key}`, dueAt: null, expiresAt: addDays(now, 14), reason: `${season.label} add-on for the scheduled service.`,
+        facts: facts({ season: season.label, seasonItems: season.items }) });
+    }
     // Accessories (D3) exist only as a secondary attached to this service item (see bundle()).
     out.push({ ...base, type: 'D3', need: 'C3_ACCESSORY', tier: 'P4', score: rules.accessory.avgTicket * svcConf, purpose: 'marketing:accessories',
       dedupeKey: `D3:${svcKey}`, dueAt: null, expiresAt: addDays(now, 14), reason: 'Accessory option for the scheduled service.', facts: facts({}) });
@@ -304,6 +419,15 @@ export function generateCandidates(own: OwnRow, veh: VehRow, rules: Rules, now: 
       reason: `Loan matures ${dateOnly(veh.loan_end_date!)}.`, facts: facts({ loanEnd: dateOnly(veh.loan_end_date!) }) });
   }
 
+  // Positive-equity trade-in window: the month before the basic warranty lapses at this driver's mileage rate, when
+  // resale value is typically highest (heuristic; no market-value feed). Advisor-approved, never automatic.
+  const peak = equityPeak(own.started_at, veh.annual_miles, veh.warranty_end_date, now);
+  if (!peak.passed && daysBetween(now, new Date(peak.date)) <= 60) {
+    out.push({ ...base, type: 'D6_EQUITY', need: 'C6_EQUITY_WINDOW', tier: 'P4', score: rules.loan.avgTicket * 0.15, purpose: 'marketing:trade_in',
+      dedupeKey: `D6E:${peak.date.slice(0, 7)}`, dueAt: new Date(peak.date), expiresAt: addDays(new Date(peak.date), 30),
+      reason: `Estimated best trade-in window ${peak.date} (${peak.basis}).`, facts: facts({ equityDate: peak.date }) });
+  }
+
   // Review request: only after a good-experience signal (P5).
   if (own.last_ro_csat != null && own.last_ro_csat >= rules.review.minCsat && own.last_service_at) {
     const d = daysBetween(new Date(own.last_service_at), now);
@@ -315,7 +439,15 @@ export function generateCandidates(own: OwnRow, veh: VehRow, rules: Rules, now: 
   return out;
 }
 
-const SECONDARY_ALLOWED = new Set(['D3', 'D4', 'D5']);
+const SECONDARY_ALLOWED = new Set(['D3', 'D4', 'D5', 'D8_SEASONAL']);
+
+/** Seasonal add-ons offered with a service visit: winter prep in Oct-Dec, spring refresh in Mar-Apr. */
+export function seasonFor(now: Date): { key: string; label: string; items: string } | null {
+  const m = now.getUTCMonth();
+  if (m >= 9 && m <= 11) return { key: `winter-${now.getUTCFullYear()}`, label: 'Winter prep', items: 'new wiper blades and a battery test' };
+  if (m === 2 || m === 3) return { key: `spring-${now.getUTCFullYear()}`, label: 'Spring refresh', items: 'new wiper blades and an alignment check' };
+  return null;
+}
 const sortKey = (c: Candidate) => [Number(c.tier.slice(1)), c.dueAt ? c.dueAt.getTime() : Infinity, -c.score] as const;
 
 /**
@@ -329,7 +461,7 @@ export function bundle(cands: Candidate[], now: Date): Array<{ primary: Candidat
   for (const s of service) {
     const sec: Candidate[] = [];
     if (s.type === 'D1') {
-      for (const t of ['D4', 'D5', 'D3']) {
+      for (const t of ['D4', 'D5', 'D8_SEASONAL', 'D3']) {
         const c = cands.find((x) => x.type === t && !used.has(x));
         if (!c || sec.length >= 2 || !SECONDARY_ALLOWED.has(t)) continue;
         if ((t === 'D4' || t === 'D5') && daysBetween(now, c.dueAt ?? now) > 60) continue;
@@ -340,9 +472,9 @@ export function bundle(cands: Candidate[], now: Date): Array<{ primary: Candidat
     used.add(s);
     groups.push({ primary: s, secondaries: sec });
   }
-  // Remaining candidates stand alone, one message each. D3 never stands alone.
+  // Remaining candidates stand alone, one message each. Accessory and seasonal add-ons never stand alone.
   for (const c of cands) {
-    if (c.tier === 'P1' || used.has(c) || c.type === 'D3') continue;
+    if (c.tier === 'P1' || used.has(c) || c.type === 'D3' || c.type === 'D8_SEASONAL') continue;
     groups.push({ primary: c, secondaries: [] });
   }
   return groups.sort((a, b) => cmp(sortKey(a.primary), sortKey(b.primary)));
@@ -355,7 +487,6 @@ function cmp(a: readonly number[], b: readonly number[]): number {
 
 /* ---------- drafting (templates with facts; numbers only from facts) ---------- */
 
-const OPT_OUT = { en: 'Reply STOP to opt out.', es: 'Responda STOP para cancelar.' } as const;
 const SAFETY_TEMPLATE = (f: Record<string, string | number>) =>
   `Safety notice from ${f.dealer}: a recall (${f.campaign}, ${f.component}) may apply to your ${f.vehicle}. Please call ${f.phone} to book the repair. The dealer will repair this at no charge. If you notice stalling, warning lights, or any unusual behavior, do not drive; call us.`;
 
@@ -363,80 +494,118 @@ export function draft(c: Candidate, secondaries: Candidate[], lang: 'en' | 'es' 
   const es = lang === 'es';
   if (c.purpose === 'safety_recall') return SAFETY_TEMPLATE({ ...c.facts, phone: rooftopPhone });
   const lines: string[] = [];
-  // Milestone and win-back drafts quote only facts (title, services, "$410", voucher label), so checkDraft can verify every number.
+  // Drafts quote only facts, so checkDraft can verify every number. Routine reminders carry no price (a price means
+  // an advisor approves); the estimate is shown in the Digital Garage instead.
   if (c.type === 'D1' && c.facts.milestone) lines.push(es
-    ? `Hola ${first}, su ${c.facts.vehicle} esta listo para su ${c.facts.milestone}: ${c.facts.services} (est. ${c.facts.estCost}). Responda BOOK para agendar o SNOOZE para recordarle despues.`
-    : `Hi ${first}, your ${c.facts.vehicle} is due for its ${c.facts.milestone}: ${c.facts.services} (est. ${c.facts.estCost}). Reply BOOK to schedule or SNOOZE to be reminded later.`);
+    ? `Hola ${first}, su ${c.facts.vehicle} esta listo para su ${c.facts.milestone}: ${c.facts.services}. Vea el estimado y reserve su cita en su Garaje Digital.`
+    : `Hi ${first}, your ${c.facts.vehicle} is due for its ${c.facts.milestone}: ${c.facts.services}. See the estimate and book a time in your Digital Garage.`);
   else if (c.type === 'D1_WINBACK') {
     const due = c.facts.milestone ? (es ? ` Ya le corresponde su ${c.facts.milestone}.` : ` Your ${c.facts.milestone} is coming due.`) : '';
     lines.push(es
-      ? `Hola ${first}, lo extranamos en ${c.facts.dealer}. Como agradecimiento, tiene un ${c.facts.voucher} para su ${c.facts.vehicle} en su proxima visita.${due} Responda BOOK para agendar.`
-      : `Hi ${first}, we miss seeing you at ${c.facts.dealer}. As a thank-you, here is a ${c.facts.voucher} for your ${c.facts.vehicle} at your next visit.${due} Reply BOOK to schedule.`);
+      ? `Hola ${first}, lo extranamos en ${c.facts.dealer}. Como agradecimiento, tiene un ${c.facts.voucher} para su ${c.facts.vehicle} en su proxima visita.${due} Reserve su cita en su Garaje Digital.`
+      : `Hi ${first}, we miss seeing you at ${c.facts.dealer}. As a thank-you, here is a ${c.facts.voucher} for your ${c.facts.vehicle} at your next visit.${due} Book a time in your Digital Garage.`);
   }
-  else if (c.type === 'D1') lines.push(es ? `Hola ${first}, su ${c.facts.vehicle} necesita servicio (${c.facts.dueDate}). Responda BOOK para agendar o SNOOZE para recordarle despues.` : `Hi ${first}, your ${c.facts.vehicle} is due for service (${c.facts.dueDate}). Reply BOOK to schedule or SNOOZE to be reminded later.`);
-  else if (c.type === 'D2_FOLLOWUP') lines.push(es ? `Hola ${first}, en su ultima visita quedo pendiente: ${c.facts.items}. Responda BOOK para revisarlo.` : `Hi ${first}, at your last visit we noted this still needs attention: ${c.facts.items}. Reply BOOK to review it.`);
+  else if (c.type === 'D1') lines.push(es ? `Hola ${first}, su ${c.facts.vehicle} necesita servicio (${c.facts.dueDate}). Reserve su cita en su Garaje Digital.` : `Hi ${first}, your ${c.facts.vehicle} is due for service (${c.facts.dueDate}). Book a time in your Digital Garage.`);
+  else if (c.type === 'D2_FOLLOWUP') lines.push(es ? `Hola ${first}, en su ultima visita quedo pendiente: ${c.facts.items}. Reserve una cita para revisarlo.` : `Hi ${first}, at your last visit we noted this still needs attention: ${c.facts.items}. Book a time and we will take a look.`);
   else if (c.type === 'D4') lines.push(`Hi ${first}, your factory warranty on the ${c.facts.vehicle} ends ${c.facts.warrantyEnd}. We can talk through extended coverage options.`);
   else if (c.type === 'D5') lines.push(`Hi ${first}, your insurance on the ${c.facts.vehicle} renews ${c.facts.insuranceDate}. We can help you compare renewal options.`);
   else if (c.type === 'D6') lines.push(`Hi ${first}, your loan on the ${c.facts.vehicle} matures ${c.facts.loanEnd}. We can talk about trade-in options whenever you are ready.`);
+  else if (c.type === 'D0_WELCOME') lines.push(es
+    ? `Bienvenido a ${c.facts.dealer}, ${first}. Su ${c.facts.vehicle} ya esta en su Garaje Digital: manual del propietario, calendario de servicio y reservas con un toque.${c.facts.firstService ? ` Su primer servicio sera el ${c.facts.firstService}.` : ''}`
+    : `Welcome to ${c.facts.dealer}, ${first}! Your ${c.facts.vehicle} is now in your Digital Garage: owner manual, service timeline and one-tap booking.${c.facts.firstService ? ` Your first service will be the ${c.facts.firstService}.` : ''}`);
+  else if (c.type === 'D6_EQUITY') lines.push(`Hi ${first}, your ${c.facts.vehicle} is approaching its best trade-in window (around ${c.facts.equityDate}). If you are thinking about your next car, we can prepare a trade-in appraisal.`);
   else if (c.type === 'D7') lines.push(`Hi ${first}, thank you for visiting ${c.facts.dealer}. Would you share a quick review of your experience?`);
   for (const s of secondaries) {
     if (s.type === 'D3') lines.push('We can also look at accessories for your car.');
+    if (s.type === 'D8_SEASONAL') lines.push(es ? `En la misma visita podemos ofrecer ${s.facts.seasonItems}.` : `${s.facts.season}: at the same visit we can also offer ${s.facts.seasonItems}.`);
     if (s.type === 'D4') lines.push(`Your factory warranty ends ${s.facts.warrantyEnd}; ask us about extended coverage.`);
     if (s.type === 'D5') lines.push(`Your insurance renews ${s.facts.insuranceDate}; we can help compare options.`);
   }
-  const body = lines.join(' ') + ' ' + (c.purpose.startsWith('marketing') || secondaries.length ? (es ? OPT_OUT.es : OPT_OUT.en) : '');
-  return body.trim();
+  // Opt-out lives in every email footer (signed unsubscribe link), so drafts carry no SMS-style "Reply STOP".
+  return lines.join(' ').trim();
 }
 
 /* ---------- evaluation: candidates -> bundle -> policy -> queue ---------- */
 
 /** Opportunity types this customer declined within the 12-month memory window (policy check 5). */
-function declinedTypes(db: Db, tenantId: string, customerId: string, now: Date): Set<string> {
-  return new Set(all<{ type: string }>(db,
+async function declinedTypes(db: Db, tenantId: string, customerId: string, now: Date): Promise<Set<string>> {
+  return new Set((await all<{ type: string }>(db,
     `SELECT DISTINCT o.type FROM approvals a JOIN opportunities o ON o.id = a.opportunity_id
      WHERE a.tenant_id = ? AND a.reason_code = 'customer_declined' AND a.created_at >= ?
        AND o.ownership_id IN (SELECT id FROM ownerships WHERE customer_id = ?)`,
-    tenantId, iso(addDays(now, -365)), customerId).map((r) => r.type));
+    tenantId, iso(addDays(now, -365)), customerId)).map((r) => r.type));
 }
 
-export function evaluateOwnership(ctx: Ctx, ownershipId: string): void {
+/**
+ * When the planner should look at this ownership again: the earliest future date a rule could start firing
+ * (service interval, warranty / insurance / loan windows, review window, snooze end), capped at 7 days because
+ * mileage-based milestones depend on estimated driving. Blocked candidates are retried daily (cap and cadence lapse).
+ */
+export function nextCheckAt(own: OwnRow, veh: VehRow, rules: Rules, now: Date, hasBlocked: boolean): Date {
+  const dates: Date[] = [addDays(now, hasBlocked ? 1 : 7)];
+  const add = (d: Date | null) => { if (d && d > now) dates.push(d); };
+  const lastSvc = new Date(own.last_service_at ?? own.started_at);
+  add(addDays(lastSvc, rules.service.intervalDays - rules.service.dueWindowDays));
+  const windowStart = (d: string | null, days: number) => (d ? addDays(new Date(d), -days) : null);
+  add(windowStart(veh.warranty_end_date, rules.warranty.windowDays));
+  add(windowStart(veh.insurance_renewal_date, rules.insurance.windowDays));
+  add(windowStart(veh.loan_end_date, rules.loan.windowDays));
+  if (own.last_service_at) add(addDays(new Date(own.last_service_at), rules.review.minDays));
+  if (own.snooze_until) add(new Date(own.snooze_until));
+  const peak = equityPeak(own.started_at, veh.annual_miles, veh.warranty_end_date, now);
+  if (!peak.passed) add(addDays(new Date(peak.date), -60));
+  return new Date(Math.max(Math.min(...dates.map((d) => d.getTime())), now.getTime() + 3600_000));
+}
+
+/** Plans the next messages for one ownership. Runs in a transaction holding the ownership row lock. */
+export async function evaluateOwnership(ctx: Ctx, ownershipId: string): Promise<void> {
+  await tx(ctx.db, () => evaluateLocked(ctx, ownershipId));
+}
+
+async function evaluateLocked(ctx: Ctx, ownershipId: string): Promise<void> {
   const db = ctx.db;
-  const own = get<OwnRow>(db, 'SELECT * FROM ownerships WHERE id = ?', ownershipId);
+  const own = await get<OwnRow>(db, 'SELECT * FROM ownerships WHERE id = ? FOR UPDATE', ownershipId);
   if (!own || own.state === 'sold' || own.state === 'closed') return;
   const now = clock.now();
   if (own.state === 'snoozed' && own.snooze_until && now >= new Date(own.snooze_until)) {
-    run(db, `UPDATE ownerships SET state = 'active', snooze_until = NULL WHERE id = ?`, own.id);
+    await run(db, `UPDATE ownerships SET state = 'active', snooze_until = NULL WHERE id = ?`, own.id);
     own.state = 'active';
   }
-  const veh = get<VehRow>(db, 'SELECT * FROM vehicles WHERE vin = ?', own.vin);
-  const cust = get<CustRow>(db, 'SELECT id, full_name, language, tz, phone FROM customers WHERE id = ?', own.customer_id);
-  const roof = get<RoofRow>(db, 'SELECT id, name, tz, phone FROM rooftops WHERE id = ?', own.rooftop_id);
+  const veh = await get<VehRow>(db, 'SELECT * FROM vehicles WHERE vin = ?', own.vin);
+  const cust = await get<CustRow>(db, 'SELECT id, full_name, language, tz, phone FROM customers WHERE id = ?', own.customer_id);
+  const roof = await get<RoofRow>(db, 'SELECT id, name, tz, phone FROM rooftops WHERE id = ?', own.rooftop_id);
   if (!veh || !cust || !roof) return;
-  const { rules, id: ruleId } = loadRules(db, own.tenant_id);
-  const recall = ctx.recall.openFindings(own.tenant_id, own.vin);
+  const { rules, id: ruleId } = await loadRules(db, own.tenant_id);
+  const recall = await ctx.recall.openFindings(own.tenant_id, own.vin);
   let cands = generateCandidates(own, veh, rules, now, recall, roof.name).map((c) => ({ ...c, ruleId }));
-  const consents = latestConsents(db, own.tenant_id, own.customer_id);
+  const consents = await latestConsents(db, own.tenant_id, own.customer_id);
   // A deliverable win-back already carries the due milestone, so it replaces the plain service reminder (one message,
   // not two). Without marketing consent the win-back is suppressed by the gate and the service reminder goes instead.
   const wb = cands.find((c) => c.type === 'D1_WINBACK');
   if (wb && consents.marketing === 'granted'
-    && !get(db, `SELECT 1 FROM opportunities WHERE ownership_id = ? AND dedupe_key = ? AND status IN ('sent','rejected')`, own.id, wb.dedupeKey)) {
+    && !await get(db, `SELECT 1 FROM opportunities WHERE ownership_id = ? AND dedupe_key = ? AND status IN ('sent','rejected')`, own.id, wb.dedupeKey)) {
     cands = cands.filter((c) => c.type !== 'D1' && c.type !== 'D3');
   }
-  const sends = nonSafetySends(db, own.tenant_id, own.customer_id, now);
-  const declined = declinedTypes(db, own.tenant_id, own.customer_id, now);
+  // Already booked: the visit covers service due, declined work and win-back, so do not remind about them.
+  if (await get(db, `SELECT 1 FROM bookings WHERE ownership_id = ? AND status = 'confirmed' AND starts_at > ?`, own.id, iso(now))) {
+    cands = cands.filter((c) => !['D1', 'D3', 'D1_WINBACK', 'D2_FOLLOWUP'].includes(c.type));
+  }
+  const sends = await nonSafetySends(db, own.tenant_id, own.customer_id, now);
+  const declined = await declinedTypes(db, own.tenant_id, own.customer_id, now);
   const first = cust.full_name.split(' ')[0] || 'there';
   const lang = cust.language || 'en';
 
-  // Retire open candidates that no longer apply (expired or rule no longer fires).
+  // Retire open items (held or waiting for approval) that no longer apply: expired, or the rule stopped firing, e.g. a
+  // repair order showed the 10,000-mile service is done, so that reminder must not reach the approval queue.
   const liveKeys = new Set(cands.map((c) => c.dedupeKey));
-  for (const row of all<{ id: string; dedupe_key: string; expires_at: string | null }>(db,
-    `SELECT id, dedupe_key, expires_at FROM opportunities WHERE ownership_id = ? AND status = 'candidate'`, own.id)) {
+  for (const row of await all<{ id: string; dedupe_key: string; expires_at: string | null }>(db,
+    `SELECT id, dedupe_key, expires_at FROM opportunities WHERE ownership_id = ? AND status IN ('candidate','pending_approval')`, own.id)) {
     if (!liveKeys.has(row.dedupe_key) || (row.expires_at && now > new Date(row.expires_at))) {
-      run(db, `UPDATE opportunities SET status = 'expired', updated_at = ? WHERE id = ?`, clock.iso(), row.id);
+      await run(db, `UPDATE opportunities SET status = 'expired', suppressed_by = COALESCE(suppressed_by, 'superseded'), updated_at = ? WHERE id = ?`, clock.iso(), row.id);
     }
   }
 
+  let blocked = false;
   for (const group of bundle(cands, now)) {
     const primary = group.primary;
     let secondaries = group.secondaries;
@@ -444,19 +613,19 @@ export function evaluateOwnership(ctx: Ctx, ownershipId: string): void {
     if (consents.marketing !== 'granted') secondaries = secondaries.filter((s) => !s.purpose.startsWith('marketing'));
     const purpose = secondaries.some((s) => s.purpose.startsWith('marketing')) && primary.purpose === 'service' ? 'marketing:bundle' : primary.purpose;
     // Already handled for this dedupe key (sent, rejected): do not re-propose the same item.
-    if (get(db, `SELECT 1 FROM opportunities WHERE ownership_id = ? AND dedupe_key = ? AND status IN ('sent','rejected')`, own.id, primary.dedupeKey)) continue;
-    const oppId = upsertOpportunity(db, own, roof, { ...primary, purpose }, secondaries);
+    if (await get(db, `SELECT 1 FROM opportunities WHERE ownership_id = ? AND dedupe_key = ? AND status IN ('sent','rejected')`, own.id, primary.dedupeKey)) continue;
+    const oppId = await upsertOpportunity(db, own, roof, { ...primary, purpose }, secondaries);
 
     if (primary.tier === 'P1') {
       // P1 bypasses contact checks 4-6 but still needs consent, and sends immediately with a fixed template.
       const body = draft(primary, [], lang, first, roof.phone);
       try {
-        enqueueOutbound(db, { tenantId: own.tenant_id, rooftopId: own.rooftop_id, customerId: own.customer_id, ownershipId: own.id, opportunityId: oppId, purpose: 'safety_recall', body });
-        dispatchQueued(db, ctx.provider);
-        run(db, `UPDATE opportunities SET status = 'sent', updated_at = ? WHERE id = ?`, clock.iso(), oppId);
-        caseFor(ctx, own.tenant_id, own.rooftop_id, own.id, own.customer_id, 'safety', 'P1', `Recall ${primary.facts.campaign} notice sent. Advisor to call customer.`, primary.reason);
+        await enqueueOutbound(db, { tenantId: own.tenant_id, rooftopId: own.rooftop_id, customerId: own.customer_id, ownershipId: own.id, opportunityId: oppId, purpose: 'safety_recall', body });
+        kick('dispatch');
+        await run(db, `UPDATE opportunities SET status = 'sent', updated_at = ? WHERE id = ?`, clock.iso(), oppId);
+        await caseFor(ctx, own.tenant_id, own.rooftop_id, own.id, own.customer_id, 'safety', 'P1', `Recall ${primary.facts.campaign} notice sent. Advisor to call customer.`, primary.reason);
       } catch (err) {
-        run(db, `UPDATE opportunities SET suppressed_by = ?, updated_at = ? WHERE id = ?`, `consent: ${(err as Error).message}`, clock.iso(), oppId);
+        await run(db, `UPDATE opportunities SET suppressed_by = ?, updated_at = ? WHERE id = ?`, `consent: ${(err as Error).message}`, clock.iso(), oppId);
       }
       continue;
     }
@@ -469,42 +638,79 @@ export function evaluateOwnership(ctx: Ctx, ownershipId: string): void {
     };
     const verdict = evaluatePolicy(input);
     if (!verdict.allowed) {
-      run(db, `UPDATE opportunities SET status = 'candidate', suppressed_by = ?, updated_at = ? WHERE id = ?`, `${verdict.check}: ${verdict.reason}`, clock.iso(), oppId);
+      blocked = true;
+      await run(db, `UPDATE opportunities SET status = 'candidate', suppressed_by = ?, updated_at = ? WHERE id = ?`, `${verdict.check}: ${verdict.reason}`, clock.iso(), oppId);
       continue;
     }
     const text = draft(primary, secondaries, lang, first, roof.phone);
     const factText = JSON.stringify({ ...primary.facts, ...Object.assign({}, ...secondaries.map((s) => s.facts)) });
-    const check = checkDraft(text, factText);
+    // Recall notices are a fixed, pre-approved template (not generated), so the draft guardrail does not apply.
+    const check = primary.purpose === 'safety_recall' ? { ok: true, issues: [] as string[] } : checkDraft(text, factText);
     if (!check.ok) {
-      run(db, `UPDATE opportunities SET status = 'candidate', suppressed_by = ?, updated_at = ? WHERE id = ?`, `guardrail: ${check.issues.join('; ')}`, clock.iso(), oppId);
+      await run(db, `UPDATE opportunities SET status = 'candidate', suppressed_by = ?, updated_at = ? WHERE id = ?`, `guardrail: ${check.issues.join('; ')}`, clock.iso(), oppId);
       continue;
     }
-    run(db, `UPDATE opportunities SET status = 'pending_approval', draft = ?, suppressed_by = NULL, updated_at = ? WHERE id = ? AND status <> 'sent'`, text, clock.iso(), oppId);
-    if (rules.autoSendTypes.includes(primary.type)) maybeAutoSend(ctx, own.tenant_id, oppId, primary.type, rules);
+    await run(db, `UPDATE opportunities SET status = 'pending_approval', draft = ?, suppressed_by = NULL, updated_at = ? WHERE id = ? AND status <> 'sent'`, text, clock.iso(), oppId);
+    await maybeAutoSend(ctx, own.tenant_id, oppId, primary.type, rules, text, secondaries);
   }
+  await run(db, 'UPDATE ownerships SET next_check_at = ? WHERE id = ?', iso(nextCheckAt(own, veh, rules, now, blocked)), own.id);
 }
 
-/** Auto-send is opt-in per type and only after the warm-up count of staff-approved sends of that type. */
-function maybeAutoSend(ctx: Ctx, tenantId: string, oppId: string, type: string, rules: Rules): void {
-  const manual = get<{ n: number }>(ctx.db, `SELECT COUNT(*) AS n FROM approvals a JOIN opportunities o ON o.id = a.opportunity_id
-    WHERE o.type = ? AND o.tenant_id = ? AND a.action = 'approve'`, type, tenantId);
-  if (Number(manual?.n ?? 0) < rules.autoSendMinManual) return;
-  decide(ctx, oppId, 'approve', { id: 'system:auto-send', role: 'system', tenantId }, {});
+/** Detects money in a draft ("$40", "40 dollars", "USD 40"). Any price means an advisor approves. */
+export const mentionsPrice = (text: string): boolean => /\$\s?\d|\b\d+(\.\d+)?\s?(dollars?|usd)\b|\busd\s?\d/i.test(text);
+
+export type AutonomyStatus =
+  | { auto: true; approvals: number }
+  | { auto: false; reason: 'disabled' | 'type_not_allowed' | 'warming_up' | 'downgraded' | 'bundle' | 'price'; approvals: number; detail?: string };
+
+/**
+ * Earned autonomy for one opportunity type:
+ *   1. the dealer kill switch is on and the type is routine (AUTO_SEND_ALLOWED and published rules),
+ *   2. advisors have approved at least `autoSendMinManual` messages of this type (warm-up),
+ *   3. auto-sent messages of this type have not drawn AUTONOMY_DOWNGRADE_THRESHOLD complaints or opt-outs in 30 days.
+ * The draft itself must also carry no price and no non-routine bundle (checked by the caller).
+ */
+export async function autonomyStatus(db: Db, tenantId: string, type: string, rules: Rules): Promise<AutonomyStatus> {
+  const approvals = (await get<{ n: number }>(db, `SELECT COUNT(*) AS n FROM approvals a JOIN opportunities o ON o.id = a.opportunity_id
+    WHERE o.type = ? AND o.tenant_id = ? AND a.action = 'approve' AND a.actor <> 'system:auto-send'`, type, tenantId))?.n ?? 0;
+  if (!rules.autoSendEnabled) return { auto: false, reason: 'disabled', approvals };
+  if (!rules.autoSendTypes.includes(type) || !(AUTO_SEND_ALLOWED as readonly string[]).includes(type)) return { auto: false, reason: 'type_not_allowed', approvals };
+  if (approvals < rules.autoSendMinManual) return { auto: false, reason: 'warming_up', approvals, detail: `${approvals}/${rules.autoSendMinManual} advisor approvals` };
+  // Negative replies (complaint, problem, STOP) within 7 days of an auto-sent message of this type, last 30 days.
+  const since = iso(addDays(clock.now(), -30));
+  const negative = (await get<{ n: number }>(db, `SELECT COUNT(DISTINCT i.id) AS n FROM messages m
+      JOIN approvals a ON a.opportunity_id = m.opportunity_id AND a.actor = 'system:auto-send' AND a.action = 'approve'
+      JOIN opportunities o ON o.id = m.opportunity_id
+      JOIN messages i ON i.customer_id = m.customer_id AND i.direction = 'in' AND i.created_at > m.created_at
+       AND i.created_at <= to_char((m.created_at::timestamptz + interval '7 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+       AND i.intent IN ('problem','stop','safety')
+    WHERE m.tenant_id = ? AND m.direction = 'out' AND o.type = ? AND m.created_at >= ?`, tenantId, type, since))?.n ?? 0;
+  if (negative >= AUTONOMY_DOWNGRADE_THRESHOLD) return { auto: false, reason: 'downgraded', approvals, detail: `${negative} complaints or opt-outs after auto-sent ${type} messages in 30 days` };
+  return { auto: true, approvals };
+}
+
+/** Sends without an advisor when the type has earned autonomy and the draft is routine (no price, no offer bundle). */
+async function maybeAutoSend(ctx: Ctx, tenantId: string, oppId: string, type: string, rules: Rules, draftText: string, secondaries: Candidate[]): Promise<void> {
+  if (mentionsPrice(draftText)) return;
+  if (secondaries.some((s) => s.type !== 'D3' && s.type !== 'D8_SEASONAL')) return; // warranty or insurance add-ons make it an offer
+  const status = await autonomyStatus(ctx.db, tenantId, type, rules);
+  if (!status.auto) return;
+  await decide(ctx, oppId, 'approve', { id: 'system:auto-send', role: 'system', tenantId }, {});
 }
 
 /** Persists a candidate as an opportunity; updates in place while still open under the same dedupe key. */
-function upsertOpportunity(db: Db, own: OwnRow, roof: RoofRow, c: Candidate, secondaries: Candidate[]): string {
-  const existing = get<{ id: string }>(db,
+async function upsertOpportunity(db: Db, own: OwnRow, roof: RoofRow, c: Candidate, secondaries: Candidate[]): Promise<string> {
+  const existing = await get<{ id: string }>(db,
     `SELECT id FROM opportunities WHERE ownership_id = ? AND dedupe_key = ? AND status IN ('candidate','pending_approval')`, own.id, c.dedupeKey);
   const bundleIds = secondaries.map((s) => s.type);
   if (existing) {
-    run(db, `UPDATE opportunities SET score = ?, reason = ?, facts = ?, bundle = ?, purpose = ?, updated_at = ? WHERE id = ?`,
-      c.score, c.reason, JSON.stringify(c.facts), JSON.stringify(bundleIds), c.purpose, clock.iso(), existing.id);
+    await run(db, `UPDATE opportunities SET tier = ?, score = ?, reason = ?, facts = ?, bundle = ?, purpose = ?, updated_at = ? WHERE id = ?`,
+      c.tier, c.score, c.reason, JSON.stringify(c.facts), JSON.stringify(bundleIds), c.purpose, clock.iso(), existing.id);
     return existing.id;
   }
   const id = randomUUID();
   const evidence = JSON.stringify([`rule:${c.ruleId}`, `dedupe:${c.dedupeKey}`]);
-  run(db, `INSERT INTO opportunities (id, tenant_id, rooftop_id, ownership_id, type, need, tier, score, dedupe_key, status, rule_id, evidence, bundle, purpose, reason, facts, due_at, expires_at, created_at, updated_at)
+  await run(db, `INSERT INTO opportunities (id, tenant_id, rooftop_id, ownership_id, type, need, tier, score, dedupe_key, status, rule_id, evidence, bundle, purpose, reason, facts, due_at, expires_at, created_at, updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,'candidate',?,?,?,?,?,?,?,?,?,?)`,
     id, own.tenant_id, own.rooftop_id, own.id, c.type, c.need, c.tier, c.score, c.dedupeKey, c.ruleId, evidence,
     JSON.stringify(bundleIds), c.purpose, c.reason, JSON.stringify(c.facts),
@@ -518,11 +724,11 @@ export type Decision = 'approve' | 'edit' | 'reject' | 'snooze';
 export const REJECT_CODES = ['not_due', 'customer_declined', 'not_relevant', 'wrong_customer', 'other'] as const;
 export const APPROVER_ROLES = ['approver', 'service_advisor', 'rooftop_manager', 'group_admin'];
 
-export function decide(ctx: Ctx, oppId: string, action: Decision, actor: { id: string; role: string; tenantId: string }, input: { text?: string; reasonCode?: string; months?: number }):
-  { ok: true; status: string; sendAt?: string; localSendAt?: string } | { ok: false; code: number; error: string } {
+export async function decide(ctx: Ctx, oppId: string, action: Decision, actor: { id: string; role: string; tenantId: string }, input: { text?: string; reasonCode?: string; months?: number }):
+  Promise<{ ok: true; status: string; sendAt?: string; localSendAt?: string } | { ok: false; code: number; error: string }> {
   const db = ctx.db;
   if (actor.role !== 'system' && !APPROVER_ROLES.includes(actor.role)) return { ok: false, code: 403, error: 'role cannot act on approvals' };
-  const opp = get<{ id: string; tenant_id: string; ownership_id: string; status: string; draft: string | null; draft_by: string | null; purpose: string; facts: string; type: string; tier: Tier; rooftop_id: string }>(db,
+  const opp = await get<{ id: string; tenant_id: string; ownership_id: string; status: string; draft: string | null; draft_by: string | null; purpose: string; facts: string; type: string; tier: Tier; rooftop_id: string }>(db,
     'SELECT * FROM opportunities WHERE id = ? AND tenant_id = ?', oppId, actor.tenantId);
   if (!opp) return { ok: false, code: 404, error: 'opportunity not found' };
   const now = clock.iso();
@@ -533,11 +739,11 @@ export function decide(ctx: Ctx, oppId: string, action: Decision, actor: { id: s
   if (action === 'snooze') {
     const months = Math.min(12, Math.max(1, input.months ?? 3));
     const until = new Date(clock.now().getTime() + months * 30 * 86_400_000);
-    tx(db, () => {
-      run(db, `UPDATE ownerships SET state = 'snoozed', snooze_until = ?, updated_at = ?, version = version + 1 WHERE id = ?`, iso(until), now, opp.ownership_id);
-      run(db, `UPDATE opportunities SET status = 'candidate', updated_at = ? WHERE id = ?`, now, oppId);
-      approval('snooze', 'customer_request', { until: iso(until) });
-      audit(db, opp.tenant_id, actor.id, 'opportunity.snooze', oppId, { until: iso(until) });
+    await tx(db, async () => {
+      await run(db, `UPDATE ownerships SET state = 'snoozed', snooze_until = ?, updated_at = ?, version = version + 1 WHERE id = ?`, iso(until), now, opp.ownership_id);
+      await run(db, `UPDATE opportunities SET status = 'candidate', updated_at = ? WHERE id = ?`, now, oppId);
+      await approval('snooze', 'customer_request', { until: iso(until) });
+      await audit(db, opp.tenant_id, actor.id, 'opportunity.snooze', oppId, { until: iso(until) });
     });
     return { ok: true, status: 'snoozed' };
   }
@@ -547,10 +753,10 @@ export function decide(ctx: Ctx, oppId: string, action: Decision, actor: { id: s
   if (action === 'reject') {
     const code = input.reasonCode ?? '';
     if (!(REJECT_CODES as readonly string[]).includes(code)) return { ok: false, code: 422, error: 'reason_code required' };
-    tx(db, () => {
-      run(db, `UPDATE opportunities SET status = 'rejected', updated_at = ? WHERE id = ?`, now, oppId);
-      approval('reject', code);
-      audit(db, opp.tenant_id, actor.id, 'opportunity.reject', oppId, { code });
+    await tx(db, async () => {
+      await run(db, `UPDATE opportunities SET status = 'rejected', updated_at = ? WHERE id = ?`, now, oppId);
+      await approval('reject', code);
+      await audit(db, opp.tenant_id, actor.id, 'opportunity.reject', oppId, { code });
     });
     return { ok: true, status: 'rejected' };
   }
@@ -560,71 +766,73 @@ export function decide(ctx: Ctx, oppId: string, action: Decision, actor: { id: s
     if (!text) return { ok: false, code: 422, error: 'text required' };
     const check = checkDraft(text, opp.facts);
     if (!check.ok) return { ok: false, code: 422, error: `guardrails: ${check.issues.join('; ')}` };
-    if (opp.purpose.startsWith('marketing') && !/STOP/i.test(text)) return { ok: false, code: 422, error: 'marketing text must include opt-out (STOP)' };
-    tx(db, () => {
-      run(db, `UPDATE opportunities SET draft = ?, draft_by = ?, updated_at = ? WHERE id = ?`, text, actor.id, now, oppId);
-      approval('edit', null, { length: text.length });
-      audit(db, opp.tenant_id, actor.id, 'opportunity.edit', oppId, {});
+    await tx(db, async () => {
+      await run(db, `UPDATE opportunities SET draft = ?, draft_by = ?, updated_at = ? WHERE id = ?`, text, actor.id, now, oppId);
+      await approval('edit', null, { length: text.length });
+      await audit(db, opp.tenant_id, actor.id, 'opportunity.edit', oppId, {});
     });
     return { ok: true, status: 'pending_approval' };
   }
 
   // approve
   if (opp.draft_by && opp.draft_by === actor.id) return { ok: false, code: 403, error: 'approver cannot approve their own edit (four-eyes)' };
-  const own = get<{ customer_id: string; rooftop_id: string; state: string }>(db, 'SELECT customer_id, rooftop_id, state FROM ownerships WHERE id = ?', opp.ownership_id);
+  const own = await get<{ customer_id: string; rooftop_id: string; state: string }>(db, 'SELECT customer_id, rooftop_id, state FROM ownerships WHERE id = ?', opp.ownership_id);
   if (!own) return { ok: false, code: 404, error: 'ownership missing' };
-  const gate = recheck(ctx, opp.ownership_id, opp.type, opp.tier, opp.purpose);
+  const gate = await recheck(ctx, opp.ownership_id, opp.type, opp.tier, opp.purpose);
   if (!gate.allowed) {
-    run(db, `UPDATE opportunities SET status = 'candidate', suppressed_by = ?, updated_at = ? WHERE id = ?`, `${gate.check}: ${gate.reason}`, now, oppId);
+    await run(db, `UPDATE opportunities SET status = 'candidate', suppressed_by = ?, updated_at = ? WHERE id = ?`, `${gate.check}: ${gate.reason}`, now, oppId);
     return { ok: false, code: 409, error: `blocked by policy: ${gate.reason}` };
   }
   // Quiet hours: approved outside the recipient's 08:00-21:00 window, the message is held until the window opens.
-  const tz = get<{ tz: string }>(db, 'SELECT tz FROM customers WHERE id = ?', own.customer_id)?.tz ?? 'UTC';
+  const tz = (await get<{ tz: string }>(db, 'SELECT tz FROM customers WHERE id = ?', own.customer_id))?.tz ?? 'UTC';
   const plan = sendPlan(clock.now(), tz, ctx.cfg.quietHours, opp.purpose, opp.tier);
-  tx(db, () => {
-    enqueueOutbound(db, { tenantId: opp.tenant_id, rooftopId: own.rooftop_id, customerId: own.customer_id, ownershipId: opp.ownership_id, opportunityId: oppId, purpose: opp.purpose, body: opp.draft ?? '', sendAfter: plan.held ? plan.sendAt : null });
-    run(db, `UPDATE opportunities SET status = 'sent', updated_at = ? WHERE id = ?`, now, oppId);
-    approval('approve', null, plan.held ? { scheduledFor: iso(plan.sendAt) } : {});
-    audit(db, opp.tenant_id, actor.id, 'opportunity.approve', oppId, { purpose: opp.purpose, ...(plan.held ? { scheduledFor: iso(plan.sendAt) } : {}) });
+  await tx(db, async () => {
+    await enqueueOutbound(db, { tenantId: opp.tenant_id, rooftopId: own.rooftop_id, customerId: own.customer_id, ownershipId: opp.ownership_id, opportunityId: oppId, purpose: opp.purpose, body: opp.draft ?? '', sendAfter: plan.held ? plan.sendAt : null });
+    await run(db, `UPDATE opportunities SET status = 'sent', updated_at = ? WHERE id = ?`, now, oppId);
+    await approval('approve', null, plan.held ? { scheduledFor: iso(plan.sendAt) } : {});
+    await audit(db, opp.tenant_id, actor.id, 'opportunity.approve', oppId, { purpose: opp.purpose, ...(plan.held ? { scheduledFor: iso(plan.sendAt) } : {}) });
   });
-  dispatchQueued(db, ctx.provider);
+  kick('dispatch');
   return plan.held
     ? { ok: true, status: 'scheduled', sendAt: iso(plan.sendAt), localSendAt: plan.localSendAt }
     : { ok: true, status: 'sent' };
 }
 
 /** Approval-time re-run of the contact policy with the opportunity's real tier and the customer's decline memory. */
-function recheck(ctx: Ctx, ownershipId: string, oppType: string, tier: Tier, purpose: string) {
-  const own = get<OwnRow>(ctx.db, 'SELECT * FROM ownerships WHERE id = ?', ownershipId)!;
+async function recheck(ctx: Ctx, ownershipId: string, oppType: string, tier: Tier, purpose: string) {
+  const own = (await get<OwnRow>(ctx.db, 'SELECT * FROM ownerships WHERE id = ?', ownershipId))!;
   const now = clock.now();
-  const sends = nonSafetySends(ctx.db, own.tenant_id, own.customer_id, now);
+  const sends = await nonSafetySends(ctx.db, own.tenant_id, own.customer_id, now);
   return evaluatePolicy({
     purpose: purpose as PolicyInput['purpose'], tier, oppType, now,
-    consent: latestConsents(ctx.db, own.tenant_id, own.customer_id), ownershipState: own.state as PolicyInput['ownershipState'],
+    consent: await latestConsents(ctx.db, own.tenant_id, own.customer_id), ownershipState: own.state as PolicyInput['ownershipState'],
     snoozeUntil: own.snooze_until ? new Date(own.snooze_until) : null, nonSafetySends30d: sends.count, lastNonSafetySendAt: sends.last,
-    unansweredCount: own.unanswered_count, declinedTypes: declinedTypes(ctx.db, own.tenant_id, own.customer_id, now),
+    unansweredCount: own.unanswered_count, declinedTypes: await declinedTypes(ctx.db, own.tenant_id, own.customer_id, now),
   });
 }
 
 /** Sets ownership state after staff or customer confirmation (possibly-sold resolution). */
-export function setOwnershipState(ctx: Ctx, ownershipId: string, action: 'confirm_sold' | 'still_owned', actorId: string): boolean {
-  const own = get<{ tenant_id: string; vin: string; state: string }>(ctx.db, 'SELECT tenant_id, vin, state FROM ownerships WHERE id = ?', ownershipId);
+export async function setOwnershipState(ctx: Ctx, ownershipId: string, action: 'confirm_sold' | 'still_owned', actorId: string): Promise<boolean> {
+  const own = await get<{ tenant_id: string; vin: string; state: string }>(ctx.db, 'SELECT tenant_id, vin, state FROM ownerships WHERE id = ?', ownershipId);
   if (!own) return false;
   if (action === 'confirm_sold') {
-    run(ctx.db, `UPDATE ownerships SET state = 'sold', ended_at = ?, end_reason = 'confirmed_sold', updated_at = ?, version = version + 1 WHERE id = ?`, clock.iso(), clock.iso(), ownershipId);
+    await endOwnership(ctx, ownershipId, 'sold', 'confirmed_sold', actorId);
   } else {
-    run(ctx.db, `UPDATE ownerships SET state = 'active', updated_at = ?, version = version + 1 WHERE id = ? AND state = 'possibly_sold'`, clock.iso(), ownershipId);
+    await run(ctx.db, `UPDATE ownerships SET state = 'active', updated_at = ?, version = version + 1 WHERE id = ? AND state = 'possibly_sold'`, clock.iso(), ownershipId);
+    await audit(ctx.db, own.tenant_id, actorId, 'ownership.still_owned', ownershipId, {});
   }
-  audit(ctx.db, own.tenant_id, actorId, `ownership.${action}`, ownershipId, {});
-  evaluateOwnership(ctx, ownershipId);
+  await evaluateOwnership(ctx, ownershipId);
   return true;
 }
 
-/** Re-evaluates every live ownership in the tenant (all tenants when omitted). Used by the scheduler, dev scan and seed. */
-export function evaluateAll(ctx: Ctx, tenantId: string | undefined): number {
-  const rows = tenantId
-    ? all<{ id: string }>(ctx.db, `SELECT id FROM ownerships WHERE tenant_id = ? AND state IN ('active','snoozed','dormant','possibly_sold')`, tenantId)
-    : all<{ id: string }>(ctx.db, `SELECT id FROM ownerships WHERE state IN ('active','snoozed','dormant','possibly_sold')`);
-  for (const r of rows) evaluateOwnership(ctx, r.id);
+/**
+ * Re-evaluates live ownerships in a tenant. With dueOnly, only those whose next_check_at has passed (the scheduler's
+ * sweep); without it, every live ownership (demo "run engine", seed, clock jumps). Returns how many were evaluated.
+ */
+export async function evaluateAll(ctx: Ctx, tenantId: string, opts: { dueOnly?: boolean } = {}): Promise<number> {
+  const rows = await all<{ id: string }>(ctx.db, `SELECT id FROM ownerships WHERE tenant_id = ? AND state IN ('active','snoozed','dormant','possibly_sold')
+    ${opts.dueOnly ? 'AND (next_check_at IS NULL OR next_check_at <= ?)' : ''} ORDER BY next_check_at NULLS FIRST`,
+    tenantId, ...(opts.dueOnly ? [clock.iso()] : []));
+  for (const r of rows) await evaluateOwnership(ctx, r.id);
   return rows.length;
 }

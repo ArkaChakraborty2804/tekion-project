@@ -113,8 +113,8 @@ export interface FleetChurn {
 }
 
 /** Scores every open ownership in the given rooftops. Pure reads; safe to call per dashboard refresh. */
-export function fleetChurn(db: Db, tenantId: string, rooftopIds: string[] | null, expectedIntervalDays: number, now: Date): FleetChurn {
-  const rows = all<ChurnInputRow & {
+export async function fleetChurn(db: Db, tenantId: string, rooftopIds: string[] | null, expectedIntervalDays: number, now: Date): Promise<FleetChurn> {
+  const rows = await all<ChurnInputRow & {
     id: string; customer_id: string; rooftop_id: string; full_name: string; vin: string; make: string; model: string; year: number;
     odometer: number | null; odometer_at: string | null; annual_miles: number;
   }>(db, `SELECT o.id, o.customer_id, o.rooftop_id, o.started_at, o.last_service_at, o.last_declined, o.last_ro_csat,
@@ -122,8 +122,8 @@ export function fleetChurn(db: Db, tenantId: string, rooftopIds: string[] | null
       NULL AS estimated_miles
     FROM ownerships o JOIN vehicles v ON v.vin = o.vin JOIN customers c ON c.id = o.customer_id
     WHERE o.tenant_id = ? AND o.state IN ('active','snoozed','dormant')`, tenantId);
-  const winbacks = new Map(all<{ ownership_id: string; status: string }>(db,
-    `SELECT ownership_id, status FROM opportunities WHERE tenant_id = ? AND type = 'D1_WINBACK' AND status IN ('candidate','pending_approval','sent')`, tenantId)
+  const winbacks = new Map((await all<{ ownership_id: string; status: string }>(db,
+    `SELECT ownership_id, status FROM opportunities WHERE tenant_id = ? AND type = 'D1_WINBACK' AND status IN ('candidate','pending_approval','sent')`, tenantId))
     .map((r) => [r.ownership_id, r.status]));
   const out: FleetRow[] = [];
   for (const r of rows) {

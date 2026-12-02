@@ -5,65 +5,43 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cosineSimilarity, LocalVectorStore, PersistentVectorStore, type VectorEntry } from '../lib/server/vector.ts';
+import { countVectors, searchVectors, upsertVector } from '../lib/server/vector.ts';
+import { EMBED_DIM } from '../lib/server/schema.ts';
 import { calculateChurnRisk, churnFeatures, annualServiceValue, WINBACK_VOUCHER, type ChurnFeatures } from '../lib/server/churn.ts';
 import { scheduleFor, vehicleRoadmap, equityPeak, OEM_SCHEDULES } from '../lib/server/knowledge.ts';
 import { analyzeAudio, triageImage, criticalFaults, garageChat, checkDraft, classifyReply, P1_TRIAGE_TEMPLATE, type AiRecord } from '../lib/server/ai.ts';
-import { GeminiProvider, OpenAiProvider, createModelProvider, ProviderError } from '../lib/server/providers.ts';
-import { generateCandidates, draft, DEFAULT_RULES } from '../lib/server/engine.ts';
+import { GeminiProvider, createModelProvider, ProviderError } from '../lib/server/providers.ts';
+import { generateCandidates, draft, DEFAULT_RULES, mileageVelocity, seasonFor } from '../lib/server/engine.ts';
 import { loyaltyFor } from '../lib/server/garage.ts';
-import { openDb, run } from '../lib/server/db.ts';
+import { openDb, closeDb, run } from '../lib/server/db.ts';
 import { ScriptedModel, fakeFetch } from './fakes.ts';
 
 const DAY = 86_400_000;
 const NOW = new Date('2026-06-10T18:00:00Z');
 const ago = (days: number) => new Date(NOW.getTime() - days * DAY).toISOString();
 
-/* ---------- vector store ---------- */
+/* ---------- vector store (pgvector) ---------- */
 
-const meta = (model: string, code: string): VectorEntry['metadata'] => ({
-  vinPrefix: 'SYN00000', model, customerComplaint: code, aiPredicted: '', technicianDiagnosis: code, technicianAction: code,
-  wasOverride: false, laborCode: code, date: '2026-01-01',
-});
+const vec = (...head: number[]) => [...head, ...new Array(EMBED_DIM - head.length).fill(0)];
 
-test('vector: cosine similarity basics and mismatched dimensions score 0', () => {
-  assert.equal(cosineSimilarity([1, 0], [1, 0]), 1);
-  assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
-  assert.ok(Math.abs(cosineSimilarity([1, 1], [-1, -1]) + 1) < 1e-12);
-  assert.equal(cosineSimilarity([0, 0], [1, 1]), 0, 'zero vector never divides by zero');
-  assert.equal(cosineSimilarity([1, 0, 0], [1, 0]), 0, 'vectors from different models are incomparable');
-});
-
-test('vector: search ranks by similarity, honours topK and the metadata filter, upsert replaces', () => {
-  const s = new LocalVectorStore();
-  s.upsert({ id: 'a', text: 'a', embedding: [1, 0, 0], metadata: meta('Camry', 'A') });
-  s.upsert({ id: 'b', text: 'b', embedding: [0.9, 0.1, 0], metadata: meta('Accord', 'B') });
-  s.upsert({ id: 'c', text: 'c', embedding: [0, 0, 1], metadata: meta('Camry', 'C') });
-  const top = s.search([1, 0, 0], 2);
-  assert.deepEqual(top.map((h) => h.entry.id), ['a', 'b']);
-  assert.ok(top[0].similarity >= top[1].similarity);
-  assert.deepEqual(s.search([1, 0, 0], 3, (m) => m.model === 'Camry').map((h) => h.entry.id), ['a', 'c']);
-  s.upsert({ id: 'a', text: 'a2', embedding: [0, 0, 1], metadata: meta('Camry', 'A') });
-  assert.equal(s.size, 3);
-  assert.deepEqual(s.search([0, 0, 1], 2).map((h) => h.entry.id).sort(), ['a', 'c']);
-  assert.equal(s.search([1, 0, 0], 1)[0].entry.id, 'b', 'replaced entry no longer matches its old vector');
-});
-
-test('vector: persistent store survives reload, rejects a different dimension, scopes by tenant and model', () => {
-  const db = openDb(':memory:');
-  run(db, `INSERT INTO tenants (id, name) VALUES ('t1','T'), ('t2','T2')`);
-  const s = PersistentVectorStore.load(db, 't1', 'stories', 'gemini/emb');
-  s.upsert({ id: 'x', text: 'x', embedding: [0.25, 0.5, 0.75], metadata: meta('Camry', 'X') });
-  assert.throws(() => s.upsert({ id: 'y', text: 'y', embedding: [1, 0], metadata: meta('Camry', 'Y') }), /dimension/);
-  const again = PersistentVectorStore.load(db, 't1', 'stories', 'gemini/emb');
-  assert.equal(again.size, 1);
-  const hit = again.search([0.25, 0.5, 0.75], 1)[0];
-  assert.equal(hit.entry.metadata.laborCode, 'X');
-  assert.ok(Math.abs(hit.similarity - 1) < 1e-6, 'Float32 round trip keeps the vector');
-  assert.deepEqual(again.search([1, 0], 1), [], 'query of the wrong dimension returns nothing');
-  assert.equal(PersistentVectorStore.load(db, 't2', 'stories', 'gemini/emb').size, 0, 'other tenant sees nothing');
-  assert.equal(PersistentVectorStore.load(db, 't1', 'stories', 'openai/emb').size, 0, 'other embedding model sees nothing');
-  db.close();
+test('vector: pgvector search ranks by cosine, filters by vehicle, scopes by tenant and model, upsert replaces', async () => {
+  const db = await openDb();
+  const key = { tenantId: 't1', collection: 'stories', model: 'gemini/emb' };
+  await upsertVector(db, key, { id: 'a', text: 'a', embedding: vec(1, 0, 0), metadata: { code: 'A' }, make: 'Toyota', vehicleModel: 'Camry' });
+  await upsertVector(db, key, { id: 'b', text: 'b', embedding: vec(0.9, 0.1, 0), metadata: { code: 'B' }, make: 'Honda', vehicleModel: 'Accord' });
+  await upsertVector(db, key, { id: 'c', text: 'c', embedding: vec(0, 0, 1), metadata: { code: 'C' }, make: 'Toyota', vehicleModel: 'Camry' });
+  const top = await searchVectors(db, key, vec(1, 0, 0), { topK: 2 });
+  assert.deepEqual(top.map((h) => h.id), ['a', 'b']);
+  assert.ok(Math.abs(top[0].similarity - 1) < 1e-6);
+  assert.deepEqual((await searchVectors(db, key, vec(1, 0, 0), { topK: 3, vehicle: { vehicleModel: 'Camry' } })).map((h) => h.id), ['a', 'c']);
+  await upsertVector(db, key, { id: 'a', text: 'a2', embedding: vec(0, 0, 1), metadata: { code: 'A' }, make: 'Toyota', vehicleModel: 'Camry' });
+  assert.equal(await countVectors(db, key), 3);
+  assert.equal((await searchVectors(db, key, vec(1, 0, 0), { topK: 1 }))[0].id, 'b', 'replaced entry no longer matches its old vector');
+  await assert.rejects(upsertVector(db, key, { id: 'y', text: 'y', embedding: [1, 0], metadata: {} }), /dimensions/);
+  assert.deepEqual(await searchVectors(db, key, [1, 0]), [], 'query of the wrong dimension returns nothing');
+  assert.equal(await countVectors(db, { ...key, tenantId: 't2' }), 0, 'other tenant sees nothing');
+  assert.equal(await countVectors(db, { ...key, model: 'openai/emb' }), 0, 'other embedding model sees nothing');
+  await closeDb(db);
 });
 
 /* ---------- churn (spec Phase 3 algorithm) ---------- */
@@ -309,7 +287,6 @@ test('gateway: customer text is PII-redacted before it reaches the model', async
 /* ---------- provider adapters (fake fetch, no network) ---------- */
 
 const GEM = { apiKey: 'gem-secret-key', model: 'gemini-test', embedModel: 'gem-embed', baseUrl: 'https://vendor.test/v1beta' };
-const OAI = { apiKey: 'oai-secret-key', model: 'gpt-test', audioModel: 'gpt-audio-test', embedModel: 'oai-embed', baseUrl: 'https://vendor.test/v1' };
 
 test('gemini: JSON-mode request shape, key in header only, fenced JSON parsed', async () => {
   const { fn, seen } = fakeFetch([{ json: { candidates: [{ content: { parts: [{ text: '```json\n{"ok":true}\n```' }] } }] } }]);
@@ -347,40 +324,12 @@ test('gemini: webm audio is rejected locally; HTTP errors carry status only, nev
   assert.doesNotMatch(err.message, /secret|echo/);
 });
 
-test('openai: text uses JSON mode; audio uses the audio model with wav input_audio and no JSON mode', async () => {
-  const reply = { json: { choices: [{ message: { content: '{"a":1}' } }] } };
-  const { fn, seen } = fakeFetch([reply]);
-  const p = new OpenAiProvider(OAI, 1000, fn);
-  assert.deepEqual(await p.generateJson({ system: 's', user: 'u' }), { a: 1 });
-  assert.equal(seen[0].url, 'https://vendor.test/v1/chat/completions');
-  assert.equal(seen[0].headers.authorization, 'Bearer oai-secret-key');
-  assert.equal(seen[0].body.model, 'gpt-test');
-  assert.deepEqual(seen[0].body.response_format, { type: 'json_object' });
-  assert.equal(seen[0].body.messages[1].content, 'u');
-  await p.generateJson({ system: 's', user: 'u', audio: [WAV] });
-  assert.equal(seen[1].body.model, 'gpt-audio-test');
-  assert.deepEqual(seen[1].body.modalities, ['text']);
-  assert.equal(seen[1].body.response_format, undefined);
-  assert.equal(seen[1].body.messages[1].content[1].input_audio.format, 'wav');
-  await p.generateJson({ system: 's', user: 'u', images: [IMG] });
-  assert.match(seen[2].body.messages[1].content[1].image_url.url, /^data:image\/jpeg;base64,/);
-  await assert.rejects(p.generateJson({ system: 's', user: 'u', audio: [{ mime: 'audio/webm', data: Buffer.from('x') }] }), /not supported/);
-});
-
-test('openai: embeddings are re-ordered by index; non-JSON content is a ProviderError', async () => {
-  const { fn } = fakeFetch([{ json: { data: [{ index: 1, embedding: [2] }, { index: 0, embedding: [1] }] } }]);
-  assert.deepEqual(await new OpenAiProvider(OAI, 1000, fn).embed(['a', 'b'], 'document'), [[1], [2]]);
-  const bad = fakeFetch([{ json: { choices: [{ message: { content: 'Sure! Here is your answer.' } }] } }]);
-  await assert.rejects(new OpenAiProvider(OAI, 1000, bad.fn).generateJson({ system: 's', user: 'u' }), /non-JSON/);
-});
-
 test('providers: timeout aborts the request; factory honours AI_PROVIDER', async () => {
   const hang = (_u: string, init: RequestInit) => new Promise<Response>((_, rej) => init.signal!.addEventListener('abort', () => rej(new Error('aborted'))));
-  await assert.rejects(new OpenAiProvider(OAI, 20, hang).generateJson({ system: 's', user: 'u' }), /provider timeout/);
-  const cfg = { timeoutMs: 1000, gemini: GEM, openai: OAI };
+  await assert.rejects(new GeminiProvider(GEM, 20, hang).generateJson({ system: 's', user: 'u' }), /provider timeout/);
+  const cfg = { timeoutMs: 1000, gemini: GEM };
   assert.equal(createModelProvider({ ...cfg, provider: 'off' }), null);
   assert.equal(createModelProvider({ ...cfg, provider: 'gemini' })?.name, 'gemini');
-  assert.equal(createModelProvider({ ...cfg, provider: 'openai' })?.textModel, 'gpt-test');
 });
 
 /* ---------- drafts: milestone and win-back pass checkDraft ---------- */
@@ -410,7 +359,9 @@ test('drafts: OEM milestone and churn win-back drafts quote only facts and pass 
     }
     if (veh.make === 'Toyota') {
       assert.equal(d1.facts.estCost, '$410');
-      assert.match(draft(d1, [], 'en', 'Alex', ''), /30,000-Mile Major Factory Milestone.*\$410/);
+      const text = draft(d1, [], 'en', 'Alex', '');
+      assert.match(text, /30,000-Mile Major Factory Milestone/);
+      assert.doesNotMatch(text, /\$/, 'routine reminders carry no price (a price needs an advisor)');
       assert.match(draft(wb, [], 'en', 'Alex', ''), /\$40 Loyalty Service Voucher/);
     }
   }
@@ -442,26 +393,67 @@ test('loyalty: points per RO and tenure month map to tiers', () => {
 const FACTS = { vehicle: '2019 Toyota Camry', milestones: [{ title: '30,000-Mile Major Factory Milestone', mileage: '30,000', estimatedCost: '$410', status: 'due' }] };
 
 test('garage chat: grounded model answer is accepted', async () => {
-  const model = new ScriptedModel([{ answer: 'Your 30,000-Mile Major Factory Milestone is due, est. $410 at the dealer', escalate: false }]);
-  const r = await garageChat('What is due next?', FACTS, 'fallback', { model });
+  const model = new ScriptedModel([{ answer: 'Your 30,000-Mile Major Factory Milestone is due, est. $410 at the dealer', escalate: false, citations: [] }]);
+  const r = await garageChat('What is due next?', FACTS, [], 'fallback', { model });
   assert.equal(r.source, 'model');
   assert.match(r.answer, /\$410/);
   assert.match(model.calls[0].user, /FACTS: .*30,000/);
 });
 
 test('garage chat: hallucinated numbers fail the guardrail twice and the deterministic fallback is used', async () => {
-  const model = new ScriptedModel([{ answer: 'That service costs $129 and is guaranteed.', escalate: false }]);
-  const r = await garageChat('How much is my next service?', FACTS, 'FALLBACK', { model });
+  const model = new ScriptedModel([{ answer: 'That service costs $129 and is guaranteed.', escalate: false, citations: [] }]);
+  const r = await garageChat('How much is my next service?', FACTS, [], 'FALLBACK', { model });
   assert.equal(model.calls.length, 2);
   assert.equal(r.source, 'fallback');
   assert.equal(r.answer, 'FALLBACK');
   assert.equal(r.escalate, true);
 });
 
+const PASSAGES = [
+  { id: 'd1:0', title: '2019 Camry owner manual: tire pressure', text: 'Recommended cold tire pressure is 35 psi front and rear. Check monthly.' },
+  { id: 'd2:0', title: 'Dealer FAQ: loaner cars', text: 'Loaner cars are available for visits longer than 2 hours.' },
+];
+
+test('garage chat: an answer citing a passage may quote its numbers, and returns that passage as the source', async () => {
+  const model = new ScriptedModel([{ answer: 'Your Camry tires should be at 35 psi when cold.', escalate: false, citations: [1] }]);
+  const r = await garageChat('What tire pressure?', FACTS, PASSAGES, 'fb', { model });
+  assert.equal(r.source, 'model');
+  assert.deepEqual(r.citations.map((c) => c.id), ['d1:0']);
+  assert.match(model.calls[0].user, /\[1\] 2019 Camry owner manual/);
+});
+
+test('garage chat: a number from an uncited passage, or a citation that does not exist, is rejected', async () => {
+  const bad = new ScriptedModel([{ answer: 'Tires at 35 psi.', escalate: false, citations: [2] }, { answer: 'Tires at 35 psi.', escalate: false, citations: [7] }]);
+  const r = await garageChat('What tire pressure?', FACTS, PASSAGES, 'fb', { model: bad });
+  assert.equal(bad.calls.length, 2);
+  assert.notEqual(r.source, 'model');
+});
+
+test('garage chat: with the model off, the best passage is quoted with its source', async () => {
+  const r = await garageChat('What tire pressure?', FACTS, PASSAGES, 'fb', {});
+  assert.equal(r.source, 'passage');
+  assert.match(r.answer, /35 psi/);
+  assert.equal(r.citations[0].title, '2019 Camry owner manual: tire pressure');
+});
+
 test('garage chat: safety wording returns the fixed template without calling the model', async () => {
   const model = new ScriptedModel([{ answer: 'x', escalate: false }]);
-  const r = await garageChat('There is smoke coming out of the dashboard', FACTS, 'fb', { model });
+  const r = await garageChat('There is smoke coming out of the dashboard', FACTS, [], 'fb', { model });
   assert.equal(r.source, 'safety_template');
   assert.equal(r.safety, true);
   assert.equal(model.calls.length, 0);
+});
+
+test('mileage velocity: measured from two readings, smoothed, clamped, ignores short gaps and rollbacks', () => {
+  const prev = { odometer: 10_000, odometer_at: '2026-01-01T00:00:00Z', annual_miles: 12_000 };
+  assert.equal(mileageVelocity(prev, 12_000, '2026-04-01T00:00:00Z'), Math.round(0.7 * (2000 / 90) * 365 + 0.3 * 12_000));
+  assert.equal(mileageVelocity(prev, 10_100, '2026-01-05T00:00:00Z'), null, 'under 14 days');
+  assert.equal(mileageVelocity(prev, 9_000, '2026-04-01T00:00:00Z'), null, 'odometer went backwards');
+  assert.equal(mileageVelocity(prev, 60_000, '2026-02-01T00:00:00Z'), 40_000, 'clamped');
+});
+
+test('seasonal add-on: winter prep in Oct-Dec, spring refresh in Mar-Apr, none otherwise', () => {
+  assert.equal(seasonFor(new Date('2026-11-10T00:00:00Z'))?.label, 'Winter prep');
+  assert.equal(seasonFor(new Date('2026-03-10T00:00:00Z'))?.label, 'Spring refresh');
+  assert.equal(seasonFor(new Date('2026-07-10T00:00:00Z')), null);
 });

@@ -12,6 +12,25 @@
 - No container, port publishing or tunnel config ships with the project. To reach it from another machine, use an
   SSH local port-forward (`ssh -L 8787:127.0.0.1:8787 host`), not a wider bind.
 
+## Public demo mode (owner-accepted exception)
+
+`DEMO_PUBLIC=1` exists for the hackathon demo on Render, by explicit decision of the project owner (2026-12-02).
+It allows a public bind **without staff login**, demo identities and the customer pages. Anyone with the URL can:
+- use the staff console as any demo role, including approving and sending messages and the demo controls;
+- use the DMS Simulator to send events to TekOrbit;
+- open a customer page with a valid link.
+
+Safeguards in this mode:
+- It refuses to start without a persistent Postgres (`DATABASE_URL`).
+- Every page shows a "Public demo · synthetic data only" banner and is marked `noindex`.
+- Customer links expire within 24 hours.
+- Responses carry HSTS, and the host (Render) terminates TLS.
+- Rate limits key on the client IP from the trusted proxy (`TRUST_PROXY=1`).
+- Only synthetic data is seeded; real emails go only to addresses typed in for the demo.
+
+**Kill switch:** remove `DEMO_PUBLIC` (or suspend the Render service). Before any real data, replace this mode with staff
+OIDC (for example Auth0) and reviewed customer authentication.
+
 ## Staff authentication
 
 | Mode | How | When |
@@ -26,14 +45,30 @@ never receive customer names, phone numbers, drafts or message bodies. Approvers
 
 ## Machine callers
 
-- `/webhooks/tekion` and `/webhooks/channel`: HMAC-SHA256 over `timestamp.body`, 300 s tolerance, constant-time
-  compare, idempotent on event or message id, rate limited. The Tekion signing scheme is an **assumption**:
-  partner docs were not available. Replace it with Tekion's real scheme when you onboard.
+- `/webhooks/tekion`: HMAC-SHA256 over `timestamp.body`, 300 s tolerance, constant-time compare, idempotent on event
+  id, rate limited. The Tekion signing scheme is an **assumption**: partner docs were not available. Replace it with
+  Tekion's real scheme when you onboard.
+- DMS write-back (outbound, `lib/server/dms.ts`): requests to `DMS_WRITEBACK_URL` are signed the same way with
+  `DMS_WRITEBACK_SECRET` (32+ characters, required whenever a URL is set).
 
 ## Data handling
 
+- **Database.** With `DATABASE_URL` set (Neon), every connection uses TLS (`sslmode=require` in the connection
+  string). The URL is a secret: it lives only in `.env` and is never logged. Without it, an embedded Postgres (PGlite)
+  under `DATA_DIR` is used, for local development only. Append-only triggers protect `audit_log` and `consents`.
+- **Email.** `EMAIL_MODE=preview` (default) renders and stores emails without sending. `EMAIL_MODE=smtp` sends through
+  an SMTP account over STARTTLS; for Gmail use an app password, never the account password. Addresses on reserved test
+  domains (`example.*`, `*.test`, `*.invalid`) are never emailed, so the synthetic customers cannot cause real mail.
+  Staff can preview a sent email (`/api/messages/:id/email`, PII role only); the stored copy has the Garage link token
+  replaced by `link-redacted`, because link tokens exist only as hashes at rest.
+- **Unsubscribe.** Every email carries RFC 8058 one-click unsubscribe headers and a footer link. The token is an HMAC of
+  tenant and customer (no expiry, as unsubscribe links must keep working). It revokes marketing and service consent;
+  safety notices continue. The endpoint follows the same customer-page gate as the Garage (see Exposure).
+- **Journey links end with the journey.** When an ownership is sold or closed, every capability link for it is
+  revoked and pending drafts are withdrawn, so a previous owner never sees the car's new data.
+
 - Phone and email are matched via HMAC (`HMAC_SECRET`) hashes. Raw values are stored for sending (synthetic in the demo).
-- **Third-party AI vendor.** With `AI_PROVIDER=gemini|openai`, data leaves the machine for Google or OpenAI:
+- **Third-party AI vendor.** With `AI_PROVIDER=gemini`, data leaves the machine for Google:
   - PII-redacted text: replies, garage questions, technician stories for embeddings.
   - Grounded facts: vehicle, mileage, services, costs. No name, phone or email.
   - **Customer photos and audio, sent as-is**. Images have EXIF/GPS stripped first. Media can contain faces,
@@ -41,7 +76,7 @@ never receive customer names, phone numbers, drafts or message bodies. Approvers
 
   Get a data-processing agreement and choose the vendor's no-training / zero-retention tier before using real
   customer data. With `AI_PROVIDER=off`, nothing is sent.
-- API keys live only in `.env`. They go in request headers (`x-goog-api-key` or `Authorization`), never in URLs.
+- API keys live only in `.env`. They go in request headers (`x-goog-api-key`), never in URLs.
   Provider errors carry only the HTTP status, so a key can never appear in an error or log. The `ai_calls` ledger
   stores capability, prompt id, model, a hash of the input (not the prompt), the validated output, latency and
   validation result.

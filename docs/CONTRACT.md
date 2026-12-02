@@ -27,7 +27,7 @@ X-Tekion-Signature: hex(HMAC_SHA256(TEKION_WEBHOOK_SECRET, "<timestamp>.<raw bod
 {
   "tenant_id": "tenant-demo",
   "event_id": "unique-per-source",
-  "type": "deal.funded | ro.closed | vehicle.updated | ownership.ended",
+  "type": "deal.funded | ro.closed | vehicle.updated | ownership.ended | recall.issued",
   "occurred_at": "2026-05-01T10:00:00Z",
   "data": { "...": "per type, below" }
 }
@@ -35,10 +35,11 @@ X-Tekion-Signature: hex(HMAC_SHA256(TEKION_WEBHOOK_SECRET, "<timestamp>.<raw bod
 
 ## `data` by type
 
-- **deal.funded**: `vin, make, model, year, rooftop_id, customer_party_id, customer{name, phone, email, language, tz},
+- **deal.funded**: `vin, make, model, year, rooftop_id, customer_party_id, customer{name, phone, email, language, tz, consents?{service, marketing}},
   odometer, sold_at, warranty_end_date, warranty_end_miles, loan_end_date, insurance_renewal_date`
 - **ro.closed**: `vin, make, model, year, rooftop_id, customer_party_id, customer{...}, odometer, closed_at, csat (1-5),
-  declined[{item}], ro_id?, technician_story?`
+  declined[{item}], ro_id?, recalls_completed?[], technician_story?`
+  - `recalls_completed`: recall campaign numbers repaired on this visit. They close the matching open recalls.
   - `ro_id`: the DMS repair-order number. It is the idempotency key for RO history and technician stories. If it is
     absent, the event id is used.
   - `technician_story` (optional, for closed-loop learning):
@@ -56,17 +57,39 @@ X-Tekion-Signature: hex(HMAC_SHA256(TEKION_WEBHOOK_SECRET, "<timestamp>.<raw bod
     text is PII-redacted before storage. Each `(tenant, ro_id)` gets at most one story.
 - **vehicle.updated**: `vin, odometer, odometer_at, warranty_end_date, warranty_end_miles, loan_end_date,
   insurance_renewal_date`
-- **ownership.ended**: `vin, customer_party_id`
+- **ownership.ended**: `vin, customer_party_id, reason?`
+- **recall.issued**: `campaign, component, summary, remedy, vins[]`. The DMS or manufacturer confirms the exact VINs.
+  Each known VIN gets a confirmed (P1) recall: the fixed safety notice goes out immediately and an advisor case opens.
+  Recalls found only by the daily NHTSA check (make/model/year) are model-level and wait for an advisor (P2).
 
 ## Semantics
 
 - A repair order on a VIN by a **different** customer marks the current ownership `possibly_sold` and opens a
   callback case. The owner is never overwritten silently.
-- A later `deal.funded` for a new customer on the same VIN closes the old ownership and starts a new one.
-- Processing is at-least-once and idempotent on `(source, event_id)`. Events fail three times and then go to `dead`
-  (visible in the dashboard).
+- A later `deal.funded` for a new customer on the same VIN ends the old ownership and starts a new one. Ending a
+  journey revokes the previous owner's Digital Garage links and withdraws their pending drafts.
+- `rooftop_id` must belong to the tenant; otherwise the event fails and, after three attempts, goes to `dead`.
+- An odometer reading only replaces the stored one if it is newer. Two readings 14+ days apart update the vehicle's
+  measured annual mileage (smoothed, clamped to 2,000-40,000).
+- Processing is at-least-once and idempotent on `(source, event_id)`. Accepted events are processed immediately
+  (the 10-minute sweep is only a safety net). Workers claim events with `FOR UPDATE SKIP LOCKED`, so several servers
+  can share the inbox. Events fail three times and then go to `dead` (visible in the dashboard).
 
-## Channel inbound (SMS provider)
+## Write-back to the DMS (outbound)
 
-`POST /webhooks/channel` with `X-Channel-Timestamp` and `X-Channel-Signature` (same scheme, `CHANNEL_WEBHOOK_SECRET`).
-Body: `{tenant_id, from, body, message_id}`. Idempotent on `message_id`.
+TekOrbit pushes appointments it books to the DMS. The real Tekion write-back API is not public, so the target is
+configurable (`DMS_WRITEBACK_URL`; the Mock Tekion DMS in the demo).
+
+```
+POST {DMS_WRITEBACK_URL}/api/tekorbit/writeback
+Content-Type: application/json
+X-TekOrbit-Timestamp: <unix seconds>
+X-TekOrbit-Signature: hex(HMAC_SHA256(DMS_WRITEBACK_SECRET, "<timestamp>.<raw body>"))
+
+{ "id": "<job id>", "tenant_id": "...", "kind": "appointment.created | appointment.cancelled", "ref_id": "<booking id>",
+  "data": { "booking_id", "rooftop_id", "vin", "starts_at", "ends_at", "bay", "services": [] } }
+```
+
+A 2xx response marks the job sent; an optional `{ "dms_id": "..." }` is stored on the booking. Failures retry with
+exponential backoff (30 s doubling, max 1 h) and go to `dead` after 6 attempts. Jobs are written in the same
+transaction as the booking, so a DMS outage never loses an appointment.

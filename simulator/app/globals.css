@@ -1,0 +1,31 @@
+/* DMS Simulator: Tekion palette (tokens from tekion.com's design system). Tekion Sans is proprietary; Inter stands in. */
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-mono-face), ui-monospace, SFMono-Regular, monospace;
+  --color-tk-teal: #00c3b4;
+  --color-tk-teal-dark: #00a597;
+  --color-tk-teal-subtle: #e6f9f7;
+  --color-tk-ink: #222630;
+  --color-tk-black: #0a0c10;
+  --color-tk-panel: #14181f;
+  --color-tk-panel-2: #1d232f;
+  --color-tk-warm: #fffbf7;
+  --color-tk-warm-2: #e0dbd7;
+  --color-tk-bg: #fbf9f9;
+  --color-tk-border: #ebebeb;
+  --color-tk-border-2: #d9d9d9;
+  --color-tk-muted: #666666;
+  --color-tk-success: #16a34a;
+  --color-tk-warning: #f97316;
+  --color-tk-error: #dc2626;
+  --color-tk-info: #2563eb;
+}
+
+@layer base {
+  html { font-family: var(--font-sans); background: var(--color-tk-bg); color: var(--color-tk-ink); letter-spacing: -0.01em; }
+  :focus-visible { outline: 2px solid var(--color-tk-teal); outline-offset: 2px; }
+}
+
+@utility tabular { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }

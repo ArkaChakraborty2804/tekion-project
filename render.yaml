@@ -1,0 +1,78 @@
+# Render Blueprint: TekOrbit + DMS Simulator on Render's free plan, HTTPS on *.onrender.com.
+# Public demo mode (DEMO_PUBLIC=1): no staff login, synthetic data only (owner-accepted; see docs/SECURITY.md).
+# Values marked `sync: false` are secrets: Render asks for them when the Blueprint is applied. Never commit them.
+services:
+  - type: web
+    name: tekorbit
+    runtime: node
+    plan: free
+    region: ohio
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: 0.0.0.0
+      - key: DEMO_PUBLIC
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: AUTH_TEST_BYPASS
+        value: "1"
+      - key: DEV_TOOLS
+        value: "1"
+      - key: SEED_ON_BOOT
+        value: "1"
+      - key: RECALL_MODE
+        value: mock
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: EMAIL_MODE
+        value: smtp
+      - key: HMAC_SECRET
+        generateValue: true
+      - key: TEKION_WEBHOOK_SECRET
+        generateValue: true
+      - key: DMS_WRITEBACK_SECRET
+        generateValue: true
+      - key: DATABASE_URL          # Neon: the neondb database, direct (non-pooled) connection string
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS              # Gmail app password
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: DMS_WRITEBACK_URL      # https://<dms-simulator>.onrender.com (set after the first deploy)
+        sync: false
+
+  - type: web
+    name: dms-simulator
+    runtime: node
+    plan: free
+    region: ohio
+    rootDir: simulator
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:public
+    healthCheckPath: /api/state
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DEMO_PUBLIC
+        value: "1"
+      - key: TENANT_ID
+        value: tenant-demo
+      - key: TEKION_WEBHOOK_SECRET
+        fromService: { type: web, name: tekorbit, envVarKey: TEKION_WEBHOOK_SECRET }
+      - key: DMS_WRITEBACK_SECRET
+        fromService: { type: web, name: tekorbit, envVarKey: DMS_WRITEBACK_SECRET }
+      - key: DATABASE_URL          # Neon: the mock_dms database, direct connection string
+        sync: false
+      - key: TEKORBIT_URL           # https://<tekorbit>.onrender.com (set after the first deploy)
+        sync: false

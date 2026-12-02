@@ -5,11 +5,12 @@
  * Every number on this page comes from records; the chat may only quote these facts.
  */
 import {
-  Award, Bot, Calendar, Camera, CheckCircle2, CircleDollarSign, Mic, OctagonAlert, Send, ShieldAlert, Sparkles, Square, Wrench,
+  Award, Bell, BookOpen, Bot, Calendar, CalendarCheck, Camera, CheckCircle2, CircleDollarSign, Download, Mic, OctagonAlert, Send,
+  ShieldAlert, Sparkles, Square, Wrench, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { encodeWav } from './wav';
-import { Card, CardHeader, Pill, StatusText, VehicleImage, btn, cx, input, textarea, type Severity, type Tone } from '../ui/kit';
+import { Card, CardHeader, Logo, Pill, StatusText, VehicleImage, btn, cx, input, textarea, type Severity, type Tone } from '../ui/kit';
 
 const URGENCY: Record<string, { label: string; tone: Tone }> = {
   P1: { label: 'Urgent: stop and call your dealer now', tone: 'rose' },
@@ -23,7 +24,10 @@ const fmt = (n: number) => Number(n).toLocaleString('en-US');
 type Passport = Record<string, any>;
 type Milestone = { mileage: number; title: string; services: string[]; parts: string[]; estCost: number; criticality: string; status: string; dueInMiles: number | null; dueBy: string; actionable: boolean };
 interface Triage { urgency: string; symbol: string; system?: string; sound?: string; safety: boolean; message?: string; smsSent?: boolean }
-interface Bubble { who: 'you' | 'bot' | 'note' | 'alert'; text: string }
+interface Bubble { who: 'you' | 'bot' | 'note' | 'alert'; text: string; sources?: Array<{ title: string; type: string }> }
+interface Slot { startsAt: string; endsAt: string; label: string; day: string; freeBays: number }
+interface Booking { id: string; starts_at: string; ends_at: string; bay: number; services: string; milestone: string | null; status: string; dms_status: string }
+interface Note { id: string; kind: string; title: string; body: string; action: string | null; created_at: string; read_at: string | null }
 
 const MS_STYLE: Record<string, { label: string; text: string; dot: string }> = {
   completed: { label: 'Done', text: 'text-slate-900 dark:text-slate-200', dot: 'bg-emerald-500' },
@@ -77,8 +81,8 @@ function TimelineRuler({ p, onBook, booked }: { p: Passport; onBook: (m: Milesto
         </div>
         {next?.actionable ? (
           <button type="button" disabled={booked} onClick={() => onBook(next)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold tracking-wide uppercase transition-colors shrink-0 cursor-pointer shadow-sm disabled:opacity-50">
-            <Calendar className="w-3.5 h-3.5" /><span>{booked ? 'Request sent' : 'Schedule service'}</span>
+            className={cx(btn.primary, 'shrink-0 uppercase tracking-wide')}>
+            <Calendar className="w-3.5 h-3.5" /><span>{booked ? 'Booked' : 'Book this service'}</span>
           </button>
         ) : null}
       </div>
@@ -93,15 +97,16 @@ function TimelineRuler({ p, onBook, booked }: { p: Passport; onBook: (m: Milesto
             <span className="w-0.5 h-3.5 bg-red-700 dark:bg-red-500" />
           </div>
           <div className="relative h-2 rounded bg-slate-200 dark:bg-slate-800">
-            <div className="absolute inset-y-0 left-0 rounded-l bg-[#8B263E] dark:bg-[#A8324E]" style={{ width: pos(odo) }} />
+            <div className="absolute inset-y-0 left-0 rounded-l bg-[#00A89B] dark:bg-[#00C3B4]" style={{ width: pos(odo) }} />
             {ms.map((m) => (
-              <span key={m.mileage} className={cx('absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full ring-2 ring-white dark:ring-[#0E1422]', MS_STYLE[m.status]?.dot)} style={{ left: pos(m.mileage) }} />
+              <span key={m.mileage} className={cx('absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full ring-2 ring-white dark:ring-[#14181F]', MS_STYLE[m.status]?.dot)} style={{ left: pos(m.mileage) }} />
             ))}
           </div>
           <div className="relative h-12 mt-2">
             {ms.map((m) => (
               <button key={m.mileage} type="button" onClick={() => setSel(m.mileage)} aria-pressed={sel === m.mileage}
-                className={cx('absolute -translate-x-1/2 text-center px-1.5 py-1 rounded-md cursor-pointer transition-colors', sel === m.mileage && 'bg-slate-100 dark:bg-white/5')}
+                className={cx('absolute -translate-x-1/2 text-center px-1.5 py-1 rounded-md cursor-pointer transition-colors', sel === m.mileage && 'bg-slate-100 dark:bg-white/5',
+                  sel !== m.mileage && m.mileage !== next?.mileage && 'max-sm:hidden')}
                 style={{ left: pos(m.mileage) }}>
                 <span className={cx('block font-mono-tabular text-[11px] font-semibold whitespace-nowrap', MS_STYLE[m.status]?.text)}>{fmt(m.mileage / 1000)}k</span>
                 <span className={cx('block text-[10px] uppercase tracking-wider', sel === m.mileage ? 'text-blue-600 dark:text-blue-400 font-bold' : 'text-slate-400 dark:text-slate-600')}>{MS_STYLE[m.status]?.label}</span>
@@ -121,7 +126,7 @@ function TimelineRuler({ p, onBook, booked }: { p: Passport; onBook: (m: Milesto
         <div className="sm:col-span-4 sm:text-right">
           <span className="block text-slate-500">Estimated cost</span>
           <span className="block text-lg font-semibold font-display tabular-nums text-slate-900 dark:text-white">${fmt(selected.estCost)}</span>
-          {selected.actionable ? <button type="button" disabled={booked} className={cx(btn.primary, 'mt-2')} onClick={() => onBook(selected)}>{booked ? 'Request sent' : 'Book this service'}</button> : null}
+          {selected.actionable ? <button type="button" disabled={booked} className={cx(btn.primary, 'mt-2')} onClick={() => onBook(selected)}>{booked ? 'Booked' : 'Book this service'}</button> : null}
         </div>
       </div>
       <p className="mt-3 text-[11px] text-slate-400">{p.roadmap.note}</p>
@@ -133,8 +138,10 @@ export default function Garage({ token }: { token: string }) {
   const base = `/api/garage/${encodeURIComponent(token)}`;
   const [p, setP] = useState<Passport | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [bookState, setBookState] = useState('');
-  const [booked, setBooked] = useState(false);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [bookFor, setBookFor] = useState<Milestone | null>(null);
+  const [notes, setNotes] = useState<{ items: Note[]; unread: number }>({ items: [], unread: 0 });
+  const chatEnd = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState('');
   const [checking, setChecking] = useState(false);
   const [checkState, setCheckState] = useState<{ msg: string; bad: boolean }>({ msg: '', bad: false });
@@ -160,17 +167,20 @@ export default function Garage({ token }: { token: string }) {
   }, [base]);
 
   const loadPassport = useCallback(() => call('').then((x) => { setP(x); setLoadError(null); }), [call]);
-  useEffect(() => { loadPassport().catch((e: Error) => setLoadError(e.message)); }, [loadPassport]);
+  const loadBookings = useCallback(() => call('/bookings').then((x) => setBookings(x.items)).catch(() => undefined), [call]);
+  const loadNotes = useCallback(() => call('/notifications').then(setNotes).catch(() => undefined), [call]);
+  useEffect(() => { loadPassport().catch((e: Error) => setLoadError(e.message)); void loadBookings(); void loadNotes(); }, [loadPassport, loadBookings, loadNotes]);
+  // New messages from the dealer arrive in the in-app inbox; refresh it while the page is open.
+  useEffect(() => { const t = setInterval(() => void loadNotes(), 20_000); return () => clearInterval(t); }, [loadNotes]);
+  // Email links end in #book: jump straight to booking once the page has loaded.
+  useEffect(() => { if (p && window.location.hash === '#book') document.getElementById('book')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [p]);
+  useEffect(() => { chatEnd.current?.scrollIntoView({ block: 'nearest' }); }, [chat, asking]);
   useEffect(() => { if (p) document.title = `My Digital Garage · ${p.vehicle.year} ${p.vehicle.make} ${p.vehicle.model}`; }, [p]);
   useEffect(() => { if (result?.urgency === 'P1') resultRef.current?.scrollIntoView({ block: 'center' }); }, [result]);
 
-  const book = async (m: Milestone) => {
-    setBookState('Sending your request…');
-    try {
-      await call('/book', { method: 'POST', body: JSON.stringify({ mileage: m.mileage }) });
-      setBookState(`Request sent for the ${m.title}. An advisor will call you to schedule.`);
-      setBooked(true);
-    } catch (e) { setBookState((e as Error).message); }
+  const book = (m: Milestone) => {
+    setBookFor(m);
+    document.getElementById('book')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const runCheck = async (send: () => Promise<{ triage: Triage }>): Promise<boolean> => {
@@ -254,7 +264,7 @@ export default function Garage({ token }: { token: string }) {
     setAsking(true);
     try {
       const out = await call('/chat', { method: 'POST', body: JSON.stringify({ question: q }) });
-      setChat((c) => [...c, { who: 'bot', text: out.answer },
+      setChat((c) => [...c, { who: 'bot', text: out.answer, sources: out.sources },
         ...(out.safety ? [{ who: 'alert' as const, text: SAFETY_TEXT }] : out.escalate ? [{ who: 'note' as const, text: 'Your dealer has been notified so an advisor can follow up.' }] : [])]);
     } catch (err) {
       setChat((c) => [...c, { who: 'note', text: (err as Error).message }]);
@@ -263,10 +273,19 @@ export default function Garage({ token }: { token: string }) {
 
   if (!p) {
     return (
-      <main className="min-h-screen flex items-center justify-center p-6">
-        <Card className="p-8 max-w-md text-center">
-          {loadError ? <StatusText severity="critical" label={loadError} /> : <p className="text-sm text-slate-500 animate-pulse">Opening your Digital Garage…</p>}
-        </Card>
+      <main className="min-h-screen max-w-5xl mx-auto p-4 sm:p-6 space-y-6" aria-busy={!loadError}>
+        {loadError ? (
+          <Card className="p-8 max-w-md mx-auto mt-20 text-center space-y-2">
+            <StatusText severity="critical" label={loadError} />
+            <p className="text-xs text-slate-500">Links expire for your security. Use the newest email from your dealer, or ask them for a new link.</p>
+          </Card>
+        ) : (
+          <>
+            <div className="h-64 rounded-xl bg-slate-200/70 dark:bg-white/5 animate-pulse" />
+            <div className="h-40 rounded-xl bg-slate-200/70 dark:bg-white/5 animate-pulse" />
+            <div className="h-40 rounded-xl bg-slate-200/70 dark:bg-white/5 animate-pulse" />
+          </>
+        )}
       </main>
     );
   }
@@ -277,21 +296,24 @@ export default function Garage({ token }: { token: string }) {
 
   return (
     <div className="min-h-screen">
-      <header className="h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#0B0F17]/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-4">
+      <header className="h-16 px-4 sm:px-6 border-b border-slate-200 dark:border-white/10 bg-white/85 dark:bg-[#14181F]/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-display font-bold text-sm shadow-sm">T</span>
+          <Logo size={32} />
           <span className="flex flex-col min-w-0">
             <span className="text-sm font-bold tracking-tight font-display text-slate-900 dark:text-white leading-tight">My Digital Garage</span>
             <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">{p.dealer.name}</span>
           </span>
         </div>
-        <span className="text-xs text-slate-500 dark:text-slate-400">Hi {p.customer.firstName}</span>
+        <div className="flex items-center gap-3">
+          <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400">Hi {p.customer.firstName}</span>
+          <NotificationBell notes={notes} call={call} reload={loadNotes} />
+        </div>
       </header>
 
       <main id="main" className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
         <Card className="overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
-            <div className="md:col-span-5 relative min-h-[220px] bg-[#0B0F17]">
+            <div className="md:col-span-5 relative min-h-[220px] bg-[#14181F]">
               <VehicleImage make={p.vehicle.make} model={p.vehicle.model} className="absolute inset-0 w-full h-full object-cover" />
               <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white">
                 <span className="font-mono-tabular text-xs text-slate-200">VIN {p.vehicle.vin}</span>
@@ -338,8 +360,8 @@ export default function Garage({ token }: { token: string }) {
           </Card>
         ) : null}
 
-        <TimelineRuler p={p} onBook={book} booked={booked} />
-        {bookState ? <p role="status" className="text-xs font-medium text-emerald-600 dark:text-emerald-400 -mt-3">{bookState}</p> : null}
+        <TimelineRuler p={p} onBook={book} booked={bookings.some((b) => b.status === 'confirmed' && b.starts_at > new Date().toISOString())} />
+        <BookingPanel p={p} call={call} bookings={bookings} milestone={bookFor ?? next} reload={() => { void loadBookings(); void loadNotes(); void loadPassport(); }} token={token} />
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <Card className="p-5 sm:p-6">
@@ -383,12 +405,12 @@ export default function Garage({ token }: { token: string }) {
             </div>
             <div ref={resultRef} className="md:col-span-5" aria-live="polite">
               {result ? (
-                <div className={cx('h-full rounded-xl border p-4 space-y-2', result.urgency === 'P1' ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30' : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0A0F19]')}>
+                <div className={cx('h-full rounded-xl border p-4 space-y-2', result.urgency === 'P1' ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30' : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0A0C10]')}>
                   <Pill tone={URGENCY[result.urgency]?.tone ?? 'slate'}>{result.urgency} · {URGENCY[result.urgency]?.label}</Pill>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">{result.symbol}{result.system ? ` · ${result.system}` : ''}{result.sound && result.sound !== 'none' ? ` · sound: ${result.sound}` : ''}</p>
                   {result.safety ? <p role="alert" className="rounded-lg bg-rose-600 text-white text-xs font-bold px-3 py-2">{SAFETY_TEXT}</p> : null}
                   <p className="text-xs text-slate-600 dark:text-slate-300">{result.message}</p>
-                  {result.smsSent ? <p className="text-[11px] text-slate-500">We also texted you these steps.</p> : null}
+                  {result.smsSent ? <p className="text-[11px] text-slate-500">We also sent you these steps by email and in your inbox here.</p> : null}
                 </div>
               ) : (
                 <div className="h-full rounded-xl border border-dashed border-slate-200 dark:border-white/10 p-4 flex flex-col justify-center text-xs text-slate-500">
@@ -415,21 +437,32 @@ export default function Garage({ token }: { token: string }) {
         </Card>
 
         <Card className="p-5 sm:p-6">
-          <CardHeader title="Ask about your vehicle" subtitle="Answers come only from your vehicle's records and schedule" right={<Bot className="w-4 h-4 text-blue-500" />} className="mb-4" />
+          <CardHeader title="Ask about your vehicle" subtitle="Answers come only from your vehicle's records, its manual and your dealer's information, with the source shown" right={<Bot className="w-4 h-4 text-blue-500" />} className="mb-4" />
           <div className="space-y-2 mb-4 max-h-80 overflow-y-auto" aria-live="polite">
             {chat.length === 0 ? (
               <div className="flex flex-wrap gap-2">
-                {['When is my next service?', 'What does it cost?', 'Am I still under warranty?', 'When should I trade in?'].map((s) => (
+                {['When is my next service?', 'Why do my brakes squeak?', 'What tire pressure should I use?', 'Do you have loaner cars?'].map((s) => (
                   <button key={s} type="button" className={btn.secondary} onClick={() => setQuestion(s)}>{s}</button>
                 ))}
               </div>
             ) : chat.map((b, i) => (
               b.who === 'alert' ? <p key={i} role="alert" className="rounded-lg bg-rose-600 text-white text-xs font-bold px-3 py-2">{b.text}</p>
                 : b.who === 'note' ? <p key={i} className="text-[11px] text-slate-500">{b.text}</p>
-                  : <div key={i} className={cx('flex', b.who === 'you' ? 'justify-end' : 'justify-start')}>
-                      <p className={cx('max-w-[85%] text-xs leading-relaxed px-4 py-2.5 rounded-2xl', b.who === 'you' ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-slate-100 dark:bg-[#161D2B] text-slate-800 dark:text-slate-100 rounded-bl-sm')}>{b.text}</p>
+                  : <div key={i} className={cx('flex flex-col', b.who === 'you' ? 'items-end' : 'items-start')}>
+                      <p className={cx('max-w-[85%] text-xs leading-relaxed px-4 py-2.5 rounded-2xl', b.who === 'you' ? 'bg-[#222630] dark:bg-[#00C3B4] text-white dark:text-[#0A0C10] rounded-br-sm' : 'bg-slate-100 dark:bg-[#1D232F] text-slate-800 dark:text-slate-100 rounded-bl-sm')}>{b.text}</p>
+                      {b.sources?.length ? (
+                        <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[85%]">
+                          {b.sources.map((s, j) => (
+                            <span key={j} className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-white/10 px-2 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                              <BookOpen className="w-3 h-3 text-blue-500" aria-hidden="true" />{s.title}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
             ))}
+            {asking ? <p className="text-[11px] text-slate-500 animate-pulse">Checking your vehicle&apos;s records…</p> : null}
+            <div ref={chatEnd} />
           </div>
           <form className="flex items-center gap-2" onSubmit={onAsk}>
             <label htmlFor="question" className="sr-only">Your question</label>
@@ -438,8 +471,159 @@ export default function Garage({ token }: { token: string }) {
           </form>
         </Card>
 
-        <p className="text-center text-[11px] text-slate-400 pb-6">Synthetic demo · {p.dealer.name} · Reply STOP to any text to opt out</p>
+        <p className="text-center text-[11px] text-slate-400 pb-6">Synthetic demo · {p.dealer.name} · Manage email preferences with the unsubscribe link in any email</p>
       </main>
+    </div>
+  );
+}
+
+/* ---------- booking: pick a slot, confirm, add to calendar, cancel ---------- */
+
+function BookingPanel({ p, call, bookings, milestone, reload, token }: {
+  p: Passport; call: (path: string, opts?: RequestInit) => Promise<any>; bookings: Booking[]; milestone: Milestone | null; reload: () => void; token: string;
+}) {
+  const [slots, setSlots] = useState<Slot[] | null>(null);
+  const [day, setDay] = useState<string>('');
+  const [pick, setPick] = useState<Slot | null>(null);
+  const [state, setState] = useState<{ msg: string; bad: boolean }>({ msg: '', bad: false });
+  const [busy, setBusy] = useState(false);
+  const upcoming = bookings.find((b) => b.status === 'confirmed' && b.starts_at > new Date().toISOString());
+  const loadSlots = useCallback(() => call('/slots?days=10').then((x) => { setSlots(x.slots); setDay((d) => d || x.slots[0]?.day || ''); }).catch(() => setSlots([])), [call]);
+  useEffect(() => { if (!upcoming) void loadSlots(); }, [upcoming, loadSlots]);
+  const days = [...new Set((slots ?? []).map((s) => s.day))];
+  const times = (slots ?? []).filter((s) => s.day === day);
+
+  const confirm = async () => {
+    if (!pick) return;
+    setBusy(true);
+    try {
+      await call('/book', { method: 'POST', body: JSON.stringify({ startsAt: pick.startsAt, mileage: milestone?.mileage }) });
+      setState({ msg: '', bad: false });
+      setPick(null);
+      reload();
+    } catch (e) {
+      setState({ msg: (e as Error).message, bad: true });
+      void loadSlots();
+    } finally { setBusy(false); }
+  };
+  const cancel = async () => {
+    if (!upcoming) return;
+    setBusy(true);
+    try { await call(`/bookings/${upcoming.id}/cancel`, { method: 'POST', body: '{}' }); reload(); }
+    catch (e) { setState({ msg: (e as Error).message, bad: true }); } finally { setBusy(false); }
+  };
+
+  if (upcoming) {
+    const when = new Date(upcoming.starts_at);
+    const services: string[] = JSON.parse(upcoming.services || '[]');
+    return (
+      <Card className="p-5 sm:p-6 !border-[#00C3B4]/60">
+        <div id="book" className="scroll-mt-20" />
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <span className="w-10 h-10 rounded-full bg-[#00C3B4] text-[#0A0C10] flex items-center justify-center shrink-0"><CalendarCheck className="w-5 h-5" /></span>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#00897F] dark:text-[#1ACDBF]">You&apos;re booked</p>
+              <p className="text-lg font-semibold font-display text-slate-900 dark:text-white">
+                {when.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: p.dealer.tz })} · {when.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: p.dealer.tz, timeZoneName: 'short' })}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{p.dealer.name} · service bay {upcoming.bay}{upcoming.milestone ? ` · ${upcoming.milestone}` : ''}</p>
+              {services.length ? <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{services.join(' · ')}</p> : null}
+              <p className="mt-2 text-[11px] text-slate-500">{upcoming.dms_status === 'synced' ? 'Your bay is reserved in the dealership system.' : 'Reserving your bay with the dealership…'}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a className={btn.secondary} href={`/api/garage/${encodeURIComponent(token)}/bookings/${upcoming.id}/ics`} download="service-appointment.ics"><Download className="w-3.5 h-3.5" />Add to calendar</a>
+            <button type="button" className={btn.danger} disabled={busy} onClick={cancel}><X className="w-3.5 h-3.5" />Cancel</button>
+          </div>
+        </div>
+        {state.msg ? <p className="mt-3 text-xs text-rose-600">{state.msg}</p> : null}
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="p-5 sm:p-6">
+      <div id="book" className="scroll-mt-20" />
+      <CardHeader title="Book a service visit" subtitle={milestone ? `${milestone.title}: ${milestone.services.join(', ')} · est. $${fmt(milestone.estCost)}` : 'Pick a time that suits you'}
+        right={<Calendar className="w-4 h-4 text-blue-500" />} className="mb-4" />
+      {slots === null ? <p className="text-xs text-slate-500 animate-pulse">Finding open times…</p>
+        : !slots.length ? <p className="text-xs text-slate-500">No open times in the next 10 days. Please call {p.dealer.name}.</p> : (
+        <>
+          <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Day">
+            {days.map((d) => (
+              <button key={d} type="button" onClick={() => { setDay(d); setPick(null); }} aria-pressed={d === day}
+                className={cx('shrink-0 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors cursor-pointer',
+                  d === day ? 'border-[#00C3B4] bg-[#00C3B4]/10 text-slate-900 dark:text-white' : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-slate-400')}>
+                {d}
+              </button>
+            ))}
+          </div>
+          <div className="mt-3 grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2" role="group" aria-label="Time">
+            {times.map((s) => (
+              <button key={s.startsAt} type="button" onClick={() => setPick(s)} aria-pressed={pick?.startsAt === s.startsAt}
+                className={cx('py-2 rounded-lg border text-xs font-mono-tabular font-semibold transition-colors cursor-pointer',
+                  pick?.startsAt === s.startsAt ? 'border-[#222630] bg-[#222630] text-white dark:border-[#00C3B4] dark:bg-[#00C3B4] dark:text-[#0A0C10]'
+                    : 'border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:border-slate-400')}>
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <p className={cx('text-xs', state.bad ? 'text-rose-600' : 'text-slate-500')}>{state.msg || (pick ? `${pick.day} at ${pick.label} · about 1 hour` : 'Choose a time')}</p>
+            <button type="button" className={btn.primary} disabled={!pick || busy} onClick={confirm}><CalendarCheck className="w-3.5 h-3.5" />{busy ? 'Booking…' : 'Confirm booking'}</button>
+          </div>
+        </>
+      )}
+    </Card>
+  );
+}
+
+/* ---------- in-app notifications ---------- */
+
+const NOTE_TONE: Record<string, string> = { safety: 'bg-rose-500', service: 'bg-[#00C3B4]', offer: 'bg-violet-500', booking: 'bg-emerald-500' };
+
+function NotificationBell({ notes, call, reload }: { notes: { items: Note[]; unread: number }; call: (path: string, opts?: RequestInit) => Promise<any>; reload: () => void }) {
+  const [open, setOpen] = useState(false);
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    if (next && notes.unread) { await call('/notifications', { method: 'POST', body: JSON.stringify({ ids: 'all' }) }).catch(() => undefined); reload(); }
+  };
+  return (
+    <div className="relative">
+      <button type="button" onClick={toggle} aria-expanded={open} aria-label={`Messages from your dealer (${notes.unread} unread)`}
+        className="relative w-10 h-10 flex items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer">
+        <Bell className="w-4 h-4" />
+        {notes.unread ? <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#00C3B4] text-[#0A0C10] text-[10px] font-bold flex items-center justify-center">{notes.unread}</span> : null}
+      </button>
+      {open ? (
+        <div className="absolute right-0 mt-2 w-[min(92vw,380px)] max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14181F] shadow-2xl z-40">
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-white/5 flex items-center justify-between">
+            <p className="text-sm font-semibold text-slate-900 dark:text-white">Messages from your dealer</p>
+            <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+          </div>
+          {!notes.items.length ? <p className="p-6 text-center text-xs text-slate-500">No messages yet.</p> : (
+            <ul className="divide-y divide-slate-100 dark:divide-white/5">
+              {notes.items.map((n) => (
+                <li key={n.id} className="px-4 py-3">
+                  <div className="flex items-start gap-2.5">
+                    <span className={cx('mt-1.5 w-2 h-2 rounded-full shrink-0', NOTE_TONE[n.kind] ?? 'bg-slate-400')} />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">{n.title}</p>
+                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{n.body}</p>
+                      <div className="mt-1.5 flex items-center gap-3">
+                        <span className="text-[10px] text-slate-400">{new Date(n.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>
+                        {n.action === 'book' ? <a href="#book" onClick={() => setOpen(false)} className={btn.ghost}>Book a time →</a> : null}
+                      </div>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

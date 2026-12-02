@@ -44,7 +44,7 @@ export interface StaffCtx {
   focusCustomerId: string | null;
 }
 
-export type Tab = 'overview' | 'queue' | 'cases' | 'customers' | 'insights' | 'rules' | 'audit' | 'dev';
+export type Tab = 'overview' | 'queue' | 'cases' | 'bookings' | 'customers' | 'insights' | 'knowledge' | 'rules' | 'audit' | 'dev';
 
 export const Staff = createContext<StaffCtx | null>(null);
 

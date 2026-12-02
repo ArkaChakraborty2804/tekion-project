@@ -1,27 +1,31 @@
-/** Operator CLI: `seed` (fresh data dir only), `eval` (scenario checks), `audit` (verify hash chain). */
+/** Operator CLI: `seed` (drops and recreates all data), `eval` (scenario checks), `audit` (verify hash chain). */
 import { join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { loadConfig, loadEnvFile } from './config.ts';
-import { openDb } from './db.ts';
+import { openDb, closeDb, resetDb } from './db.ts';
 import { RecallService } from './recall.ts';
-import { SandboxProvider } from './channel.ts';
+import { previewChannel } from './channel.ts';
 import { seed } from './synth.ts';
 import { verifyAuditChain } from './audit.ts';
 import { runEval } from '../../eval/run.ts';
+import { drainBackground } from './background.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 loadEnvFile(join(ROOT, '.env'));
 const cmd = process.argv[2];
 const cfg = loadConfig({ ...process.env, HOST: process.env.HOST ?? '127.0.0.1' });
 const dataDir = resolve(ROOT, cfg.dataDir);
+const dbOptions = { url: cfg.databaseUrl || undefined, dataDir: join(dataDir, 'pglite') };
 
 async function main(): Promise<number> {
   if (cmd === 'seed') {
     mkdirSync(dataDir, { recursive: true });
-    const db = openDb(join(dataDir, 'loyalty.db'));
-    const summary = await seed(db, cfg, new RecallService(db, cfg.recallMode), new SandboxProvider(), 80);
+    const db = await openDb(dbOptions);
+    await resetDb(db);
+    const summary = await seed(db, cfg, new RecallService(db, cfg.recallMode), previewChannel(cfg), 80);
     console.log(JSON.stringify(summary, null, 2));
-    db.close();
+    await drainBackground();
+    await closeDb(db);
     return 0;
   }
   if (cmd === 'eval') {
@@ -32,10 +36,11 @@ async function main(): Promise<number> {
     return report.passed === report.checks.length ? 0 : 1;
   }
   if (cmd === 'audit') {
-    const db = openDb(join(dataDir, 'loyalty.db'));
-    const r = verifyAuditChain(db);
+    const db = await openDb(dbOptions);
+    const r = await verifyAuditChain(db);
     console.log(JSON.stringify(r));
-    db.close();
+    await drainBackground();
+    await closeDb(db);
     return r.ok ? 0 : 1;
   }
   console.log('usage: cli.ts <seed|eval|audit>');
