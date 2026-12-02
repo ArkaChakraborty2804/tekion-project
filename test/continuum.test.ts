@@ -457,3 +457,18 @@ test('seasonal add-on: winter prep in Oct-Dec, spring refresh in Mar-Apr, none o
   assert.equal(seasonFor(new Date('2026-03-10T00:00:00Z'))?.label, 'Spring refresh');
   assert.equal(seasonFor(new Date('2026-07-10T00:00:00Z')), null);
 });
+
+test('brevo: sends over HTTPS with the API key header, parsed sender and one-click unsubscribe headers; errors carry status only', async () => {
+  const { BrevoEmailProvider } = await import('../lib/server/email.ts');
+  const { fn, seen } = fakeFetch([{ json: { messageId: '<m1@brevo>' } }, { status: 401, json: { message: 'echo xkeysib-secret' } }]);
+  const p = new BrevoEmailProvider({ apiKey: 'xkeysib-secret', from: 'TekOrbit Demo <demo@example.com>' }, fn as unknown as typeof fetch);
+  const mail = { to: 'a@b.co', subject: 'S', html: '<p>h</p>', text: 't', unsubscribeUrl: 'https://x/api/unsubscribe/t' };
+  assert.equal(await p.send(mail), '<m1@brevo>');
+  assert.equal(seen[0].url, 'https://api.brevo.com/v3/smtp/email');
+  assert.equal(seen[0].headers['api-key'], 'xkeysib-secret');
+  assert.deepEqual(seen[0].body.sender, { name: 'TekOrbit Demo', email: 'demo@example.com' });
+  assert.equal(seen[0].body.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  const err = await p.send(mail).catch((e: Error) => e);
+  assert.match(String(err), /brevo responded 401/);
+  assert.doesNotMatch(String(err), /xkeysib/);
+});

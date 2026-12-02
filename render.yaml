@@ -31,8 +31,8 @@ services:
         value: gemini
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
-      - key: EMAIL_MODE
-        value: smtp
+      - key: EMAIL_MODE             # brevo: HTTPS email API (Render's free plan blocks outbound SMTP)
+        value: brevo
       - key: HMAC_SECRET
         generateValue: true
       - key: TEKION_WEBHOOK_SECRET
@@ -47,7 +47,9 @@ services:
         sync: false
       - key: SMTP_PASS              # Gmail app password
         sync: false
-      - key: EMAIL_FROM
+      - key: EMAIL_FROM             # e.g. TekOrbit Demo <tekorbit.demo@gmail.com>, verified as a sender in Brevo
+        sync: false
+      - key: BREVO_API_KEY
         sync: false
       - key: DMS_WRITEBACK_URL      # https://<dms-simulator>.onrender.com (set after the first deploy)
         sync: false

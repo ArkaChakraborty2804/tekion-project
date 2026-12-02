@@ -2,6 +2,8 @@
  * Email delivery: rendering, providers and signed unsubscribe links.
  *
  * Providers:
+ *   - BrevoEmailProvider: real delivery over HTTPS (Brevo transactional email API). For hosts that block outbound
+ *     SMTP ports, such as Render's free plan.
  *   - SmtpEmailProvider: real delivery over SMTP with STARTTLS/TLS (e.g. a Gmail account with an app password).
  *   - PreviewEmailProvider: renders and records, never connects anywhere (local dev, tests).
  * Addresses on reserved test domains (RFC 2606: example.*, *.test, *.invalid) are never sent over SMTP: the synthetic
@@ -49,6 +51,44 @@ export class SmtpEmailProvider implements EmailProvider {
       headers: { 'List-Unsubscribe': `<${mail.unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
     });
     return info.messageId;
+  }
+}
+
+/** Parses `Name <email@host>` or a bare address. */
+export function parseFrom(from: string): { name: string; email: string } {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from);
+  return m ? { name: m[1].trim() || m[2].trim(), email: m[2].trim() } : { name: from.trim(), email: from.trim() };
+}
+
+/** The Brevo API host is fixed (no override), so a misconfigured variable can never send the API key elsewhere. */
+export const BREVO_API = 'https://api.brevo.com/v3/smtp/email';
+
+export class BrevoEmailProvider implements EmailProvider {
+  readonly name = 'brevo';
+  private readonly apiKey: string;
+  private readonly from: { name: string; email: string };
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(cfg: { apiKey: string; from: string }, fetchImpl: typeof fetch = fetch) {
+    this.apiKey = cfg.apiKey;
+    this.from = parseFrom(cfg.from);
+    this.fetchImpl = fetchImpl;
+  }
+
+  async send(mail: OutboundEmail): Promise<string> {
+    const res = await this.fetchImpl(BREVO_API, {
+      method: 'POST',
+      headers: { 'api-key': this.apiKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({
+        sender: this.from, to: [{ email: mail.to }], subject: mail.subject, htmlContent: mail.html, textContent: mail.text,
+        headers: { 'List-Unsubscribe': `<${mail.unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    // Only the status is reported: provider error bodies can echo request details.
+    if (!res.ok) throw new Error(`brevo responded ${res.status}`);
+    const body = (await res.json().catch(() => ({}))) as { messageId?: string };
+    return body.messageId ?? 'brevo:accepted';
   }
 }
 

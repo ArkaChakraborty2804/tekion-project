@@ -45,21 +45,27 @@ export interface AiConfig {
   gemini: { apiKey: string; model: string; embedModel: string; baseUrl: string };
 }
 
-/** preview: render and record only (default). smtp: deliver through an SMTP account (e.g. Gmail + app password). */
+/**
+ * preview: render and record only (default). smtp: an SMTP account (e.g. Gmail + app password).
+ * brevo: Brevo's HTTPS API, for hosts that block outbound SMTP (Render free plan).
+ */
 export interface EmailConfig {
-  mode: 'preview' | 'smtp';
+  mode: 'preview' | 'smtp' | 'brevo';
   smtp: { host: string; port: number; user: string; pass: string; from: string };
+  brevo: { apiKey: string; from: string };
 }
 
 export function loadEmailConfig(env: Env): EmailConfig {
   const mode = (env.EMAIL_MODE ?? 'preview').trim().toLowerCase();
-  if (mode !== 'preview' && mode !== 'smtp') throw new Error(`EMAIL_MODE must be preview or smtp (got "${mode}")`);
+  if (mode !== 'preview' && mode !== 'smtp' && mode !== 'brevo') throw new Error(`EMAIL_MODE must be preview, smtp or brevo (got "${mode}")`);
   const smtp = {
     host: env.SMTP_HOST ?? 'smtp.gmail.com', port: Number(env.SMTP_PORT ?? 587),
     user: env.SMTP_USER ?? '', pass: env.SMTP_PASS ?? '', from: env.EMAIL_FROM ?? env.SMTP_USER ?? '',
   };
   if (mode === 'smtp' && (!smtp.user || !smtp.pass || !smtp.from)) throw new Error('EMAIL_MODE=smtp requires SMTP_USER, SMTP_PASS and EMAIL_FROM in .env');
-  return { mode, smtp };
+  const brevo = { apiKey: env.BREVO_API_KEY ?? '', from: env.EMAIL_FROM ?? '' };
+  if (mode === 'brevo' && (!brevo.apiKey || !brevo.from)) throw new Error('EMAIL_MODE=brevo requires BREVO_API_KEY and EMAIL_FROM (a sender verified in Brevo)');
+  return { mode, smtp, brevo };
 }
 
 export function loadDmsConfig(env: Env): { url: string; secret: string } {

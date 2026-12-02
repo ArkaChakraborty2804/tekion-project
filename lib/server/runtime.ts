@@ -14,7 +14,7 @@ import { setLinkTtlCapHours } from './links.ts';
 import { RecallService } from './recall.ts';
 import { MediaStore } from './media.ts';
 import type { Channel } from './channel.ts';
-import { PreviewEmailProvider, SmtpEmailProvider } from './email.ts';
+import { BrevoEmailProvider, PreviewEmailProvider, SmtpEmailProvider } from './email.ts';
 import { OidcVerifier } from './auth.ts';
 import { createModelProvider, type ModelProvider } from './providers.ts';
 import { handleEvent, type Ctx } from './engine.ts';
@@ -49,7 +49,8 @@ export async function initRuntime(root: string): Promise<Runtime> {
   mkdirSync(dataDir, { recursive: true });
   const db = await openDb({ url: cfg.databaseUrl || undefined, dataDir: join(dataDir, 'pglite') });
   const channel: Channel = {
-    email: cfg.email.mode === 'smtp' ? new SmtpEmailProvider(cfg.email.smtp) : new PreviewEmailProvider(),
+    email: cfg.email.mode === 'smtp' ? new SmtpEmailProvider(cfg.email.smtp)
+      : cfg.email.mode === 'brevo' ? new BrevoEmailProvider(cfg.email.brevo) : new PreviewEmailProvider(),
     publicBaseUrl: cfg.publicBaseUrl, hmacSecret: cfg.hmacSecret,
   };
   const ai = createModelProvider(cfg.ai);
