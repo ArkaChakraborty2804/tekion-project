@@ -24,7 +24,7 @@ import { MIGRATIONS } from './schema.ts';
 pg.types.setTypeParser(20, (v) => Number(v));
 pg.types.setTypeParser(1700, (v) => Number(v));
 
-type Param = string | number | boolean | null | undefined | number[] | string[];
+type Param = string | number | boolean | null | undefined | number[] | string[] | Buffer;
 
 export interface Db {
   readonly pool: pg.Pool;

@@ -4,7 +4,7 @@
  * shares the Tekion look: charcoal primary actions, teal accent (#00C3B4), #0A0C10 dark surfaces.
  */
 import { AlertTriangle, Car, CheckCircle2, OctagonAlert, type LucideIcon } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 export const cx = (...xs: Array<string | false | null | undefined>) => xs.filter(Boolean).join(' ');
 
@@ -181,14 +181,62 @@ export function vehicleImageFor(make: string, model: string): string {
   return '/cars/sedan-topdown.jpg';
 }
 
-export function VehicleImage({ make, model, alt, className = '' }: { make: string; model: string; alt?: string; className?: string }) {
+export interface PhotoCredit { title: string; artist: string; license: string; licenseUrl: string | null; sourceUrl: string }
+interface PhotoInfo { src: string | null; credit: PhotoCredit | null }
+const photoCache = new Map<string, Promise<PhotoInfo | null>>();
+
+/** Real photo of the model (Wikimedia Commons via our server), shared across every card that shows the same model. */
+function usePhoto(make: string, model: string, year?: number): PhotoInfo | null | undefined {
+  const key = year ? `${make}|${model}|${year}` : '';
+  const [info, setInfo] = useState<PhotoInfo | null | undefined>(undefined);
+  useEffect(() => {
+    if (!key) { setInfo(null); return; }
+    let live = true;
+    let p = photoCache.get(key);
+    if (!p) {
+      const q = new URLSearchParams({ make, model, year: String(year) });
+      p = fetch(`/api/vehicle-photo?${q}`).then((r) => (r.ok ? r.json() as Promise<PhotoInfo> : null)).catch(() => null);
+      photoCache.set(key, p);
+    }
+    void p.then((v) => { if (live) setInfo(v); });
+    return () => { live = false; };
+  }, [key, make, model, year]);
+  return info;
+}
+
+const creditText = (c: PhotoCredit) => `Photo: ${c.artist}, ${c.license}, via Wikimedia Commons`;
+
+/**
+ * Car photo: the real model from Wikimedia Commons when one is found, else a representative studio shot.
+ * `showCredit` prints the licence credit over the photo (use it on large photos; small cards carry it as a tooltip).
+ */
+export function VehicleImage({ make, model, year, alt, className = '', showCredit = false }: {
+  make: string; model: string; year?: number; alt?: string; className?: string; showCredit?: boolean;
+}) {
   const [failed, setFailed] = useState(false);
-  const label = alt ?? `${make} ${model}`;
+  const info = usePhoto(make, model, year);
+  const label = alt ?? `${year ? `${year} ` : ''}${make} ${model}`;
   if (failed) {
     return (
       <div role="img" aria-label={label} className={cx('flex flex-col items-center justify-center bg-gradient-to-br from-slate-200 to-slate-300 dark:from-[#1D232F] dark:to-[#14181F] text-slate-500', className)}>
         <Car className="w-8 h-8 opacity-75" aria-hidden="true" />
       </div>
+    );
+  }
+  if (info === undefined) return <div aria-hidden="true" className={cx('bg-slate-200 dark:bg-[#1D232F] animate-pulse', className)} />;
+  if (info?.src && info.credit) {
+    const c = info.credit;
+    return (
+      <>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={info.src} alt={label} title={creditText(c)} onError={() => setFailed(true)} className={className} />
+        {showCredit ? (
+          <a href={c.sourceUrl} target="_blank" rel="noopener noreferrer"
+            className="absolute top-1.5 right-2 z-10 max-w-[80%] truncate rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white/90 hover:text-white">
+            {creditText(c)}
+          </a>
+        ) : null}
+      </>
     );
   }
   const src = vehicleImageFor(make, model);

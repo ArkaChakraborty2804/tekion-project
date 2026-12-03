@@ -90,7 +90,7 @@ export default function Overview() {
             <CardHeader title="Next best action" subtitle={`${top.rooftop_name} · ${OPP_LABEL[top.type] ?? top.type}`}
               right={<button type="button" onClick={() => navigate('queue')} className={btn.primary}><span>Review</span><ArrowUpRight className="w-3.5 h-3.5" /></button>} />
             <div className="relative mt-4 rounded-xl overflow-hidden aspect-[16/9] bg-slate-50 dark:bg-[#0A0C10] border border-slate-100 dark:border-white/5">
-              <VehicleImage make={top.make} model={top.model} className="w-full h-full object-cover" />
+              <VehicleImage make={top.make} model={top.model} year={top.year} showCredit className="w-full h-full object-cover" />
               <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white flex items-end justify-between gap-2">
                 <span className="text-sm font-semibold font-display">{top.year} {top.make} {top.model}</span>
                 <Pill tone={TIER_TONE[top.tier]}>{top.tier}</Pill>

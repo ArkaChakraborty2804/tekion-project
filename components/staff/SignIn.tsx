@@ -99,7 +99,7 @@ function CustomerDoor({ onBack }: { onBack: () => void }) {
               <button type="button" onClick={() => void open(o)} disabled={!!opening}
                 className={cx('w-full text-left rounded-xl overflow-hidden border bg-[#14181F] transition-colors cursor-pointer disabled:cursor-wait',
                   opening === o.customer_id ? 'border-[#00C3B4]' : 'border-white/10 hover:border-white/30')}>
-                <div className="h-24 bg-[#1D232F]"><VehicleImage make={o.make} model={o.model} className="w-full h-full object-cover" /></div>
+                <div className="relative h-24 bg-[#1D232F]"><VehicleImage make={o.make} model={o.model} year={o.year} className="w-full h-full object-cover" /></div>
                 <div className="p-3">
                   <p className="text-sm font-semibold">{o.full_name}</p>
                   <p className="text-xs text-[#AFAFAF] flex items-center gap-1.5"><Car className="w-3.5 h-3.5" />{o.year} {o.make} {o.model}</p>

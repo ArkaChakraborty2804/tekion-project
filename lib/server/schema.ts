@@ -251,5 +251,9 @@ export const MIGRATIONS: string[] = [
   // 2: operational markers, cached vehicle photos, signed-in accounts and their sessions.
   `
   CREATE TABLE core.meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE core.vehicle_images (
+    key TEXT PRIMARY KEY, found BOOLEAN NOT NULL, content_type TEXT, bytes BYTEA, title TEXT, artist TEXT,
+    license TEXT, license_url TEXT, source_url TEXT, fetched_at TEXT NOT NULL
+  );
   `,
 ];

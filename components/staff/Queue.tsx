@@ -92,7 +92,7 @@ function QueueCard({ it }: { it: Item }) {
     <Card as="article" className="overflow-hidden">
       <div className="grid grid-cols-1 md:grid-cols-12">
         <div className="md:col-span-3 relative min-h-[150px] bg-[#14181F]">
-          <VehicleImage make={it.make} model={it.model} className="absolute inset-0 w-full h-full object-cover" />
+          <VehicleImage make={it.make} model={it.model} year={it.year} className="absolute inset-0 w-full h-full object-cover" />
           <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white">
             <p className="text-sm font-semibold font-display">{it.year} {it.make} {it.model}</p>
             <p className="text-[11px] text-slate-300">{it.rooftop_name}</p>

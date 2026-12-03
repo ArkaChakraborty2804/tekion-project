@@ -314,7 +314,7 @@ export default function Garage({ token }: { token: string }) {
         <Card className="overflow-hidden">
           <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
             <div className="md:col-span-5 relative min-h-[220px] bg-[#14181F]">
-              <VehicleImage make={p.vehicle.make} model={p.vehicle.model} className="absolute inset-0 w-full h-full object-cover" />
+              <VehicleImage make={p.vehicle.make} model={p.vehicle.model} year={p.vehicle.year} showCredit className="absolute inset-0 w-full h-full object-cover" />
               <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white">
                 <span className="font-mono-tabular text-xs text-slate-200">VIN {p.vehicle.vin}</span>
               </div>
