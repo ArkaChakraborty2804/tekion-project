@@ -22,7 +22,7 @@ async function main(): Promise<number> {
     mkdirSync(dataDir, { recursive: true });
     const db = await openDb(dbOptions);
     await resetDb(db);
-    const summary = await seed(db, cfg, new RecallService(db, cfg.recallMode), previewChannel(cfg), 80);
+    const summary = await seed(db, cfg, new RecallService(db, cfg.recallMode), previewChannel(cfg), 7);
     console.log(JSON.stringify(summary, null, 2));
     await drainBackground();
     await closeDb(db);

@@ -57,7 +57,7 @@ function Customer360({ id }: { id: string }) {
           <div className="lg:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{d.customer.party_id} · {d.customer.language === 'es' ? 'Spanish' : 'English'} · {d.customer.tz}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{d.customer.party_id} · {d.customer.tz}</p>
                 <h2 className="text-2xl font-semibold font-display text-slate-900 dark:text-white mt-1">{d.customer.full_name ?? 'Customer (masked)'}</h2>
                 {own ? <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{own.year} {own.make} {own.model}</p> : null}
               </div>
@@ -201,7 +201,6 @@ export default function Customers() {
   const [q, setQ] = useState('');
   const [items, setItems] = useState<Row[]>([]);
   const [selected, setSelected] = useState<string | null>(focusCustomerId);
-  const [scope, setScope] = useState<'all' | 'es'>('all');
   const go = useCallback(async (term: string) => {
     try {
       const list = (await api<{ items: Row[] }>(`/api/customers?q=${encodeURIComponent(term)}`)).items;
@@ -212,7 +211,6 @@ export default function Customers() {
   }, [api, toast]);
   useEffect(() => { void go(''); }, [go]);
   useEffect(() => { if (focusCustomerId) setSelected(focusCustomerId); }, [focusCustomerId]);
-  const shown = items.filter((c) => scope === 'all' || c.language === 'es');
 
   return (
     <div className="space-y-6">
@@ -227,12 +225,12 @@ export default function Customers() {
             </div>
           </div>
           <ul className="max-h-[640px] overflow-y-auto divide-y divide-slate-100 dark:divide-white/5">
-            {shown.map((c) => (
+            {items.map((c) => (
               <li key={c.id}>
                 <button type="button" onClick={() => setSelected(c.id)} aria-current={selected === c.id ? 'true' : undefined}
                   className={`w-full text-left px-4 py-3 text-xs transition-colors cursor-pointer ${selected === c.id ? 'bg-blue-50 dark:bg-blue-950/40' : 'hover:bg-slate-50 dark:hover:bg-white/[0.02]'}`}>
                   <span className="block font-semibold text-slate-900 dark:text-white">{c.full_name ?? 'Customer (masked)'}</span>
-                  <span className="block text-[11px] font-mono-tabular text-slate-500">{c.party_id} · {c.language}</span>
+                  <span className="block text-[11px] font-mono-tabular text-slate-500">{c.party_id}</span>
                 </button>
               </li>
             ))}

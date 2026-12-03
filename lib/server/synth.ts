@@ -100,6 +100,10 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
   });
 
   const scenarios: Record<string, string> = {};
+  // Small demo seeds (the hosted demo uses 7 seeded owners) place every scenario within the first few customers.
+  const small = count < 41;
+  const POSSIBLY_SOLD_AT = small ? count - 2 : 20;
+  const NEW_OWNER_AT = small ? count - 1 : 21;
   const now = clock.now();
   const events: Array<{ type: string; data: Record<string, any>; at: Date; rooftop: string }> = [];
   const iso = (d: Date) => d.toISOString();
@@ -115,7 +119,7 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
     const party = `P-${String(i + 1).padStart(4, '0')}`;
     const phone = `${rooftop.phone}${String(i + 10).padStart(2, '0')}`; // +1555010 0 nn -> fictional
     const name = `${pick(FIRST)} ${pick(LAST)}`;
-    const language = i % 9 === 4 ? 'es' : 'en';
+    const language = 'en';
     const annualMiles = 10_500 + Math.floor(rnd() * 3000); // the engine estimates with 12,000/yr; real drivers vary
     const lapsedWarranty = i % 8 === 3;   // basic warranty ended a month ago (churn cliff)
     const warrantyEnding = !lapsedWarranty && i % 10 === 0; // ends in 40 days (D4 window)
@@ -177,15 +181,29 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
     });
 
     // Scenario: possibly sold. A different customer's repair order on the same VIN.
-    if (i === 20) {
+    if (i === POSSIBLY_SOLD_AT) {
       const other = `P-9${String(i).padStart(3, '0')}`;
       events.push({ type: 'ro.closed', rooftop: rooftop.id, at: now, data: { vin, make: model.make, model: model.model, year, customer_party_id: other, customer: { name: 'Other Owner (synthetic)', phone: `${rooftop.phone}99`, language: 'en' }, rooftop_id: rooftop.id, ro_id: `RO-${other}-1`, odometer: milesAt(now), closed_at: iso(now), csat: 4, declined: [] } });
       scenarios.possibly_sold = `VIN ${vin}`;
     }
     // Scenario: new owner. A later deal funded to a new customer on the VIN of customer 21 (a trade-in resold).
-    if (i === 21) {
+    if (i === NEW_OWNER_AT) {
       events.push({ type: 'deal.funded', rooftop: rooftop.id, at: now, data: { ...base, customer_party_id: `P-NEW-${i}`, customer: { name: 'New Owner (synthetic)', phone: `${rooftop.phone}98`, language: 'en' }, odometer: milesAt(now), sold_at: iso(now), warranty_end_date: dateOnly(warrantyEnd), warranty_end_miles: 36000, loan_end_date: null, insurance_renewal_date: null } });
-      scenarios.new_owner = 'customer 21 VIN re-funded';
+      scenarios.new_owner = `customer ${NEW_OWNER_AT + 1} VIN re-funded`;
+    }
+    // Some owners have a second car, so a customer profile shows more than one vehicle.
+    if (small && i % 3 === 1) {
+      const second = pick(MODELS);
+      const vin2 = `SYN${String(i).padStart(4, '0')}B${Array.from({ length: 9 }, () => ALPHA[Math.floor(rnd() * ALPHA.length)]).join('')}`;
+      const sold2 = daysFrom(-(90 + Math.floor(rnd() * 400)));
+      events.push({ type: 'deal.funded', rooftop: rooftop.id, at: sold2, data: {
+        vin: vin2, make: second.make, model: second.model, year: sold2.getUTCFullYear(), customer_party_id: party, customer, rooftop_id: rooftop.id,
+        odometer: 12, sold_at: iso(sold2), warranty_end_date: dateOnly(addMonths(sold2, 36)), warranty_end_miles: 36000,
+        loan_end_date: dateOnly(addMonths(sold2, 60)), insurance_renewal_date: null,
+      } });
+      events.push({ type: 'vehicle.updated', rooftop: rooftop.id, at: daysFrom(-2), data: {
+        vin: vin2, odometer: Math.round(((now.getTime() - sold2.getTime()) / (365 * DAY_MS)) * annualMiles) + 12, odometer_at: iso(daysFrom(-2)),
+      } });
     }
   }
 
@@ -240,17 +258,33 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
     const cust = await get<{ id: string }>(db, 'SELECT id FROM customers WHERE tenant_id = ? AND party_id = ?', TENANT_ID, `P-${String(i + 1).padStart(4, '0')}`);
     if (cust) await handleInbound(ctx, { tenantId: TENANT_ID, customerId: cust.id, body: text, providerMsgId: `seed:${purpose}:${i}`, source: 'dev_sim' });
   };
-  await inbound(12, 'STOP', 'stop');
-  scenarios.opted_out = 'customer 12 replied STOP (marketing and service revoked)';
-  await inbound(15, 'Please snooze for 3 months', 'snooze');
-  scenarios.snooze = 'customer 15 snoozed (3 months)';
-  await inbound(30, 'My brakes feel like they fail when I stop', 'safety');
-  scenarios.safety = 'customer 30 safety reply: P1 case + fixed template';
-  await inbound(40, 'I sold my car last week', 'sold');
-  scenarios.sold_reply = 'customer 40 says sold: possibly_sold + callback case';
-  await run(db, `UPDATE ownerships SET unanswered_count = 6 WHERE customer_id = (SELECT id FROM customers WHERE tenant_id = ? AND party_id = 'P-0051')`, TENANT_ID);
-  scenarios.non_responder = 'customer P-0051 has 6 unanswered (decay rules apply)';
-  scenarios.spanish = `customers with language=es (every 9th starting at index 4)`;
+  const at = small ? { stop: 2, snooze: 3, safety: 4, sold: 5 } : { stop: 12, snooze: 15, safety: 30, sold: 40 };
+  await inbound(at.stop, 'STOP', 'stop');
+  scenarios.opted_out = `customer ${at.stop + 1} replied STOP (marketing and service revoked)`;
+  await inbound(at.snooze, 'Please snooze for 3 months', 'snooze');
+  scenarios.snooze = `customer ${at.snooze + 1} snoozed (3 months)`;
+  await inbound(at.safety, 'My brakes feel like they fail when I stop', 'safety');
+  scenarios.safety = `customer ${at.safety + 1} safety reply: P1 case + fixed template`;
+  if (!small) {
+    await inbound(at.sold, 'I sold my car last week', 'sold');
+    scenarios.sold_reply = `customer ${at.sold + 1} says sold: possibly_sold + callback case`;
+    await run(db, `UPDATE ownerships SET unanswered_count = 6 WHERE customer_id = (SELECT id FROM customers WHERE tenant_id = ? AND party_id = 'P-0051')`, TENANT_ID);
+    scenarios.non_responder = 'customer P-0051 has 6 unanswered (decay rules apply)';
+  }
+  // Earned autonomy history: advisors approved service reminders in earlier months, so the demo starts at 18 of 20
+  // and two live approvals show the switch to auto-send.
+  const d1 = (await get<{ n: number }>(db, `SELECT COUNT(*) AS n FROM approvals a JOIN opportunities o ON o.id = a.opportunity_id
+    WHERE o.tenant_id = ? AND o.type = 'D1' AND a.action = 'approve'`, TENANT_ID))?.n ?? 0;
+  const owners = await all<{ id: string; rooftop_id: string }>(db, `SELECT id, rooftop_id FROM ownerships WHERE tenant_id = ? ORDER BY started_at`, TENANT_ID);
+  for (let k = d1; k < 18 && owners.length; k++) {
+    const o = owners[k % owners.length];
+    const when = iso(daysFrom(-(40 + k * 9)));
+    const oppId = `hist-d1-${k}`;
+    await run(db, `INSERT INTO opportunities (id, tenant_id, rooftop_id, ownership_id, type, need, tier, score, dedupe_key, status, rule_id, purpose, reason, created_at, updated_at)
+      VALUES (?,?,?,?, 'D1', 'C1_SERVICE_DUE', 'P3', 0, ?, 'sent', 'rules@1', 'service', 'Earlier service reminder (history)', ?, ?)`, oppId, TENANT_ID, o.rooftop_id, o.id, `hist:${k}`, when, when);
+    await run(db, `INSERT INTO approvals (id, tenant_id, opportunity_id, actor, action, reason_code, detail, created_at) VALUES (?,?,?, 'u-advisor', 'approve', NULL, '{}', ?)`,
+      `hist-appr-${k}`, TENANT_ID, oppId, when);
+  }
 
   await dispatchQueued(db, channel); // replies queued by the scenarios above (no workers run during seeding)
 

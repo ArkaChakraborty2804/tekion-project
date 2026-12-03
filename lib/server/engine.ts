@@ -104,6 +104,7 @@ const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
 /* ---------- entity upserts ---------- */
 
 export async function upsertCustomer(ctx: Ctx, tenantId: string, rooftopId: string, partyId: string, c: { name: string; phone?: string; email?: string; language?: string; tz?: string }): Promise<string> {
+  c = { ...c, language: 'en' }; // the demo is English-only
   const existing = await get<{ id: string }>(ctx.db, 'SELECT id FROM customers WHERE tenant_id = ? AND party_id = ?', tenantId, partyId);
   const phone = c.phone ? normPhone(c.phone) : null;
   if (existing) {

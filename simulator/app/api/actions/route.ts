@@ -15,7 +15,7 @@ export async function POST(req: Request) {
     switch (b.action) {
       case 'sell':
         return json(200, await sellCar({ make: str(b.make), model: str(b.model), name: str(b.name, 80), email: email(b.email),
-          language: b.language === 'es' ? 'es' : 'en', marketingConsent: b.marketingConsent !== false }));
+          language: 'en', marketingConsent: b.marketingConsent !== false }));
       case 'mileage':
         return json(200, { status: await updateMileage(String(b.vin), Number(b.odometer)) });
       case 'ro.open':

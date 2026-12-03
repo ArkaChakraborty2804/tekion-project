@@ -12,7 +12,7 @@ import { startScheduler } from './lib/server/scheduler.ts';
 import { drainBackground } from './lib/server/background.ts';
 import { workersIdle } from './lib/server/workers.ts';
 import { clock } from './lib/server/clock.ts';
-import { get } from './lib/server/db.ts';
+import { get, resetDb, run } from './lib/server/db.ts';
 import { seed } from './lib/server/synth.ts';
 
 // No usage telemetry leaves the machine unless the operator opts in.
@@ -21,10 +21,16 @@ process.env.NEXT_TELEMETRY_DISABLED ??= '1';
 const ROOT = import.meta.dirname;
 const dev = !process.argv.includes('--prod');
 const rt = await initRuntime(ROOT);
-// First boot of a hosted demo: load the synthetic dataset into the empty database.
-if (process.env.SEED_ON_BOOT === '1' && !(await get(rt.db, 'SELECT 1 FROM tenants LIMIT 1'))) {
-  console.log('[boot] empty database: seeding synthetic demo data…');
-  console.log('[boot] seeded', JSON.stringify(await seed(rt.db, rt.cfg, rt.recall, rt.channel, 80)).slice(0, 120));
+// Hosted demo dataset. SEED_ON_BOOT=1 seeds an empty database. DEMO_DATA_VERSION reloads the dataset once whenever
+// it changes (bump it to reset the demo); the loaded version is remembered in core.meta, so restarts never re-seed.
+const DEMO_SIZE = 7;
+const wantVersion = process.env.DEMO_DATA_VERSION?.trim();
+const hasData = !!(await get(rt.db, 'SELECT 1 FROM tenants LIMIT 1'));
+const loaded = hasData ? (await get<{ value: string }>(rt.db, `SELECT value FROM meta WHERE key = 'demo_data_version'`).catch(() => undefined))?.value : undefined;
+if ((process.env.SEED_ON_BOOT === '1' && !hasData) || (wantVersion && hasData && loaded !== wantVersion)) {
+  if (hasData) { console.log(`[boot] demo data version ${loaded ?? 'none'} -> ${wantVersion}: resetting`); await resetDb(rt.db); }
+  console.log('[boot] seeded', JSON.stringify(await seed(rt.db, rt.cfg, rt.recall, rt.channel, DEMO_SIZE)).slice(0, 120));
+  if (wantVersion) await run(rt.db, `INSERT INTO meta (key, value) VALUES ('demo_data_version', ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, wantVersion);
 }
 if (rt.cfg.demoPublic) console.warn('[boot] PUBLIC DEMO MODE: no staff login, customer pages public. Synthetic data only.');
 const { host, port } = rt.cfg;

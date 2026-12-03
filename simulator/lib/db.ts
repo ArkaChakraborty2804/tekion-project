@@ -41,7 +41,19 @@ CREATE TABLE IF NOT EXISTS webhook_log (
   id BIGSERIAL PRIMARY KEY, direction TEXT NOT NULL CHECK (direction IN ('out','in')), kind TEXT NOT NULL, event_id TEXT,
   label TEXT NOT NULL DEFAULT '', status_code INTEGER, response TEXT, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
+
+/** DEMO_DATA_VERSION: when it differs from the stored marker, the DMS data is wiped once (TekOrbit reseeds in step). */
+async function resetIfVersionChanged(pool: pg.Pool): Promise<void> {
+  const want = process.env.DEMO_DATA_VERSION?.trim();
+  if (!want) return;
+  const have = (await pool.query<{ value: string }>(`SELECT value FROM dms.meta WHERE key = 'demo_data_version'`)).rows[0]?.value;
+  if (have === want) return;
+  await pool.query('TRUNCATE dms.appointments, dms.repair_orders, dms.recalls, dms.webhook_log, dms.vehicles, dms.customers');
+  await pool.query(`INSERT INTO dms.meta (key, value) VALUES ('demo_data_version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [want]);
+  console.log(`[db] demo data reset to version ${want}`);
+}
 
 async function open(): Promise<pg.Pool> {
   const url = process.env.DATABASE_URL?.trim();
@@ -59,6 +71,7 @@ async function open(): Promise<pg.Pool> {
   pool.on('connect', (c) => { void c.query('SET search_path TO dms'); });
   pool.on('error', (err) => console.error('[db]', err.message));
   await pool.query(SCHEMA);
+  await resetIfVersionChanged(pool);
   return pool;
 }
 

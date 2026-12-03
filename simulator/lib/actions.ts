@@ -33,7 +33,7 @@ async function getVehicle(vin: string): Promise<{ v: Vehicle; c: Customer }> {
 /* ---------- deals ---------- */
 
 export interface SellInput {
-  make?: string; model?: string; year?: number; name?: string; email?: string; language?: 'en' | 'es';
+  make?: string; model?: string; year?: number; name?: string; email?: string; language?: 'en';
   marketingConsent?: boolean; soldAt?: Date; odometer?: number; warrantyEnd?: Date; loanMonths?: number | null;
 }
 

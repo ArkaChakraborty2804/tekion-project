@@ -1,5 +1,5 @@
 'use client';
-/** Customer reply page (capability link), TekOrbit styling. English and Spanish. Text replies and photo / sound uploads. */
+/** Customer reply page (capability link), TekOrbit styling. Text replies and photo / sound uploads. */
 import { MessageSquare, Paperclip, Send, ShieldAlert } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Card, btn, cx, textarea, Logo } from '../ui/kit';
@@ -14,18 +14,9 @@ const T = {
     toobig: 'That file is too large.', invalid: 'This link is invalid or has expired. Please contact the dealer directly.', fail: 'Something went wrong. Please try again.',
     sending: 'Sending…', dealer: 'Your dealer',
   },
-  es: {
-    title: 'Responda a su concesionario', msg: 'Su mensaje', send: 'Enviar mensaje', file: 'Agregue una foto o una grabación corta de sonido (opcional)',
-    upload: 'Subir', hint: (i: number, a: number) => `Fotos de hasta ${i} MB, grabaciones de hasta ${a} MB.`, intro: (n: string, r: string, v: string) => `Hola ${n}, le escribe ${r} sobre su ${v}.`,
-    safety: 'Si su vehículo no es seguro, no lo conduzca. En una emergencia llame al 911.',
-    privacy: 'Eliminamos la ubicación de las fotos. Las fotos se guardan 90 días y las grabaciones 30 días. Puede cancelar la suscripción con el enlace de cualquier correo.',
-    sent: 'Gracias. Su mensaje fue enviado.', uploaded: 'Gracias. Recibimos su archivo.', empty: 'Escriba un mensaje primero.', nofile: 'Elija un archivo primero.',
-    toobig: 'El archivo es demasiado grande.', invalid: 'Este enlace no es válido o ha caducado. Comuníquese directamente con el concesionario.', fail: 'Algo salió mal. Inténtelo de nuevo.',
-    sending: 'Enviando…', dealer: 'Su concesionario',
-  },
 };
 
-interface Info { firstName: string; language: 'en' | 'es'; rooftop: string; vehicle: string; maxUploadMb: { image: number; audio: number } }
+interface Info { firstName: string; language: string; rooftop: string; vehicle: string; maxUploadMb: { image: number; audio: number } }
 
 export default function Reply({ token }: { token: string }) {
   const base = `/api/reply/${encodeURIComponent(token)}`;
@@ -37,15 +28,14 @@ export default function Reply({ token }: { token: string }) {
   const [status, setStatus] = useState<{ msg: string; kind: '' | 'ok' | 'err' }>({ msg: '', kind: '' });
   const [thread, setThread] = useState<Array<{ who: 'you' | 'dealer'; text: string; sources?: Array<{ title: string }> }>>([]);
   const fileRef = useRef<HTMLInputElement>(null);
-  const t = T[info?.language ?? 'en'];
+  const t = T.en;
 
   useEffect(() => {
     fetch(base).then(async (res) => {
       if (!res.ok) return setInvalid(true);
       const i = (await res.json()) as Info;
       setInfo(i);
-      document.documentElement.lang = i.language;
-      document.title = T[i.language].title;
+      document.title = T.en.title;
     }).catch(() => setInvalid(true));
   }, [base]);
 

@@ -25,6 +25,8 @@ services:
         value: "1"
       - key: SEED_ON_BOOT
         value: "1"
+      - key: DEMO_DATA_VERSION      # bump to reload the small demo dataset once (wipes demo data)
+        value: "2"
       - key: RECALL_MODE
         value: mock
       - key: AI_PROVIDER
@@ -70,6 +72,8 @@ services:
         value: "1"
       - key: TENANT_ID
         value: tenant-demo
+      - key: DEMO_DATA_VERSION      # keep equal to tekorbit's value: wipes the DMS data once when bumped
+        value: "2"
       - key: TEKION_WEBHOOK_SECRET
         fromService: { type: web, name: tekorbit, envVarKey: TEKION_WEBHOOK_SECRET }
       - key: DMS_WRITEBACK_SECRET
