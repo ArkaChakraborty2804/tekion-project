@@ -1,6 +1,6 @@
 'use client';
-/** Customer search and Customer 360 (Digital Garage hero, ownership metrics, journey records, customer links). */
-import { ExternalLink, Link2, Mail, Search, X } from 'lucide-react';
+/** Customer search and Customer 360 (Digital Garage hero, ownership metrics, journey records, bookings). */
+import { Mail, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useStaff } from './context';
 import { Card, DataTable, OPP_LABEL, PageTitle, Pill, Segmented, TIER_TONE, VehicleImage, btn, cx, fmtDate, fmtDateTime, input, type Tone } from '../ui/kit';
@@ -22,18 +22,11 @@ function Customer360({ id }: { id: string }) {
     if (!res.ok) { toast('Email preview not available', true); return; }
     setEmail({ subject: m.subject ?? 'Email', html: await res.text() });
   };
-  const [links, setLinks] = useState<{ url: string; garageUrl: string; expiresAt: string } | null>(null);
   const load = useCallback(() => api(`/api/customers/${id}`).then(setD).catch((e: Error) => toast(e.message, true)), [api, id, toast]);
-  useEffect(() => { setLinks(null); void load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);
   if (!d) return <Card className="p-6 animate-pulse h-64" />;
 
   const own = d.ownerships[0];
-  const createLink = async () => {
-    try {
-      setLinks(await api(`/api/customers/${id}/reply-link`, { method: 'POST' }));
-      toast('Customer link created. It expires in 72 hours and is shown once.');
-    } catch (e) { toast((e as Error).message, true); }
-  };
   const setState = async (action: 'confirm_sold' | 'still_owned') => {
     const o = d.ownerships.find((x: Row) => x.state === 'possibly_sold');
     if (!o) return;
@@ -68,16 +61,8 @@ function Customer360({ id }: { id: string }) {
                     <button type="button" className={btn.danger} onClick={() => setState('confirm_sold')}>Confirm sold</button>
                   </>
                 ) : null}
-                <button type="button" className={btn.primary} onClick={createLink}><Link2 className="w-3.5 h-3.5" />Create customer link</button>
               </div>
             </div>
-            {links ? (
-              <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 p-3 flex flex-wrap items-center gap-3 text-xs">
-                <a href={links.garageUrl} target="_blank" rel="noreferrer" className={btn.primary}><ExternalLink className="w-3.5 h-3.5" />Open Digital Garage</a>
-                <a href={links.url} target="_blank" rel="noreferrer" className={btn.secondary}><ExternalLink className="w-3.5 h-3.5" />Open reply page</a>
-                <span className="text-slate-500">Capability link · expires {fmtDateTime(links.expiresAt)}</span>
-              </div>
-            ) : null}
             {own ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-slate-200 dark:border-white/10">
                 {[
