@@ -2,6 +2,7 @@
  * Staff authentication (builder-security: never invent auth).
  * - Production: OIDC access-token verification (RS256 via JWKS from the configured issuer, e.g. Keycloak).
  *   Fails closed: no issuer configured means every staff request is rejected (401/503).
+ * - Public demo: Sign in with Google (accounts.ts) gives a session cookie; every signed-in person is a demo group admin.
  * - Dev: only when AUTH_TEST_BYPASS=1 (purpose-named opt-in). Identity is an X-Dev-User header naming a seeded user.
  * Authorization (role and rooftop scope) is enforced here and in the service layer, not only in the UI.
  */
@@ -9,6 +10,7 @@ import { createPublicKey, createVerify, timingSafeEqual } from 'node:crypto';
 import type { Config } from './config.ts';
 import { get, all, type Db } from './db.ts';
 import { clock } from './clock.ts';
+import { accountForSession, SESSION_COOKIE, staffSub } from './accounts.ts';
 
 export type Role = 'group_admin' | 'rooftop_manager' | 'service_advisor' | 'approver' | 'analyst' | 'support';
 
@@ -40,6 +42,8 @@ export function canSeeRooftop(p: Principal, rooftopId: string): boolean {
   return p.rooftopIds.includes('*') || p.rooftopIds.includes(rooftopId);
 }
 
+export interface IdClaims { sub: string; name?: string; email?: string; emailVerified?: boolean; picture?: string }
+
 interface Jwk { kid?: string; kty: string; n: string; e: string; alg?: string }
 
 export class OidcVerifier {
@@ -48,18 +52,26 @@ export class OidcVerifier {
 
   private readonly cfg: Config['oidc'];
   private readonly fetchImpl: typeof fetch;
+  private readonly issuers: string[];
+  private readonly now: () => number;
 
-  constructor(cfg: Config['oidc'], fetchImpl: typeof fetch = fetch) {
+  /**
+   * `extraIssuers`: other accepted `iss` spellings (Google uses both "accounts.google.com" and the https form).
+   * `realTime`: check expiry against the real clock, not the demo clock (ID tokens from a third party are short-lived).
+   */
+  constructor(cfg: Config['oidc'], fetchImpl: typeof fetch = fetch, opts: { extraIssuers?: string[]; realTime?: boolean } = {}) {
     this.cfg = cfg;
     this.fetchImpl = fetchImpl;
+    this.issuers = [cfg.issuer, ...(opts.extraIssuers ?? [])];
+    this.now = opts.realTime ? () => Date.now() : () => clock.now().getTime();
   }
 
-  async verify(token: string): Promise<{ sub: string; name?: string } | null> {
+  async verify(token: string): Promise<IdClaims | null> {
     if (!this.cfg.issuer || !this.cfg.jwksUrl) return null;
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     let header: { alg?: string; kid?: string };
-    let payload: { iss?: string; aud?: string | string[]; exp?: number; nbf?: number; sub?: string; name?: string };
+    let payload: { iss?: string; aud?: string | string[]; exp?: number; nbf?: number; sub?: string; name?: string; email?: string; email_verified?: boolean | string; picture?: string };
     try {
       header = JSON.parse(b64url(parts[0]).toString('utf8'));
       payload = JSON.parse(b64url(parts[1]).toString('utf8'));
@@ -71,14 +83,17 @@ export class OidcVerifier {
     if (!key) return null;
     const ok = createVerify('RSA-SHA256').update(`${parts[0]}.${parts[1]}`).verify(key, b64url(parts[2]));
     if (!ok) return null;
-    const now = Math.floor(clock.now().getTime() / 1000);
-    if (payload.iss !== this.cfg.issuer) return null;
+    const now = Math.floor(this.now() / 1000);
+    if (!payload.iss || !this.issuers.includes(payload.iss)) return null;
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud ?? ''];
     if (this.cfg.audience && !aud.includes(this.cfg.audience)) return null;
     if (typeof payload.exp !== 'number' || payload.exp <= now) return null;
     if (typeof payload.nbf === 'number' && payload.nbf > now + 30) return null;
     if (!payload.sub) return null;
-    return { sub: payload.sub, name: payload.name };
+    return {
+      sub: payload.sub, name: payload.name, picture: payload.picture,
+      email: payload.email, emailVerified: payload.email_verified === true || payload.email_verified === 'true',
+    };
   }
 
   private async keyFor(kid: string): Promise<ReturnType<typeof createPublicKey> | null> {
@@ -103,10 +118,23 @@ function b64url(s: string): Buffer {
 
 export interface AuthDeps { db: Db; cfg: Config; verifier: OidcVerifier }
 
+/** One cookie's value from a Cookie header. */
+export function cookieValue(header: string | string[] | undefined, name: string): string | undefined {
+  if (typeof header !== 'string') return undefined;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return undefined;
+}
+
 /** Resolves the caller from request headers. Returns null when unauthenticated or not provisioned. */
 export async function authenticate(deps: AuthDeps, headers: Record<string, string | string[] | undefined>): Promise<Principal | null> {
   let sub: string | null = null;
-  if (deps.cfg.authTestBypass) {
+  // Signed in with Google (session cookie): the account's demo staff user. See accounts.ts.
+  const account = deps.cfg.googleClientId ? await accountForSession(deps.db, cookieValue(headers.cookie, SESSION_COOKIE)) : null;
+  if (account) sub = staffSub(account.id);
+  else if (deps.cfg.authTestBypass) {
     const dev = headers['x-dev-user'];
     if (typeof dev === 'string' && dev) sub = dev;
   } else {

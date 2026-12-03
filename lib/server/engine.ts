@@ -239,6 +239,8 @@ export async function handleEvent(ctx: Ctx, ev: EventRow): Promise<void> {
   switch (ev.type) {
     case 'deal.funded': {
       await upsertVehicle(ctx, tenantId, { vin: p.vin, make: p.make, model: p.model, year: p.year, odometer: p.odometer, odometer_at: p.sold_at, warranty_end_date: p.warranty_end_date, warranty_end_miles: p.warranty_end_miles, loan_end_date: p.loan_end_date, insurance_renewal_date: p.insurance_renewal_date });
+      // Loan and insurance belong to the deal, not the car: a resale replaces the previous owner's dates (even with none).
+      await run(ctx.db, 'UPDATE vehicles SET loan_end_date = ?, insurance_renewal_date = ? WHERE vin = ?', p.loan_end_date ?? null, p.insurance_renewal_date ?? null, p.vin);
       const customerId = await upsertCustomer(ctx, tenantId, rooftopId, p.customer_party_id, p.customer);
       await recordSaleConsents(ctx, tenantId, customerId, p.customer?.consents);
       const ownId = await ensureOwnership(ctx, tenantId, rooftopId, p.vin, customerId, p.sold_at, 'deal');

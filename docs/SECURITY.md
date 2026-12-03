@@ -28,6 +28,13 @@ Safeguards in this mode:
 - Rate limits key on the client IP from the trusted proxy (`TRUST_PROXY=1`).
 - Only synthetic data is seeded; real emails go only to addresses typed in for the demo.
 
+**With Sign in with Google (`GOOGLE_CLIENT_ID` set, decided 2026-12-03):** the anonymous demo identities switch off
+automatically. Visitors sign in with Google; the server verifies the ID token against Google's keys (issuer, audience,
+expiry, verified email) and issues its own session (random 256-bit token, `HttpOnly; Secure; SameSite=Lax` cookie, only
+its SHA-256 stored, 7 days). State-changing sign-in calls also check `Origin`. A person's profile shows only cars whose
+DMS customer email matches their Google email. **Accepted demo risk:** every signed-in person may open the dealer
+console as a group admin of the synthetic dealer group. The DMS Simulator stays open (synthetic data only).
+
 **Kill switch:** remove `DEMO_PUBLIC` (or suspend the Render service). Before any real data, replace this mode with staff
 OIDC (for example Auth0) and reviewed customer authentication.
 

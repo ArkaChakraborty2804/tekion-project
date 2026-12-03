@@ -33,7 +33,7 @@ An amber tire pressure (TPMS) light means one or more tires is at least 25 perce
 A flashing check-engine light means the engine is misfiring. Reduce speed and have the vehicle inspected soon. A steady check-engine light should be checked at your next convenient visit.
 
 The maintenance-required light turns on when an oil change is due based on distance driven since the last reset. ${SYN}` },
-  { title: '2018-2024 Toyota Camry owner manual: tires and brakes', sourceType: 'manual', make: 'Toyota', model: 'Camry', yearFrom: 2018, yearTo: 2024, body: `
+  { title: 'Toyota Camry owner manual (2018 and later): tires and brakes', sourceType: 'manual', make: 'Toyota', model: 'Camry', yearFrom: 2018, yearTo: null, body: `
 Recommended cold tire pressure for the Camry is 35 psi front and rear. Check pressures monthly and before long trips.
 
 A light squeal when braking at low speed can come from the brake pad wear indicator, a small metal tab that touches the rotor when the pads are nearly worn. Have the pads inspected when you hear it.

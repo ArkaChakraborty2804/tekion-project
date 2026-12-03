@@ -100,9 +100,10 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
   });
 
   const scenarios: Record<string, string> = {};
-  // Small demo seeds (the hosted demo uses 7 seeded owners) place every scenario within the first few customers.
+  // Small demo seeds (the hosted demo uses 8 seeded owners) place every scenario within the first few customers.
   const small = count < 41;
-  const POSSIBLY_SOLD_AT = small ? count - 2 : 20;
+  // Small seeds skip "possibly sold" (the DMS Simulator's Resell button shows it live).
+  const POSSIBLY_SOLD_AT = small ? -1 : 20;
   const NEW_OWNER_AT = small ? count - 1 : 21;
   const now = clock.now();
   const events: Array<{ type: string; data: Record<string, any>; at: Date; rooftop: string }> = [];
@@ -188,18 +189,19 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
     }
     // Scenario: new owner. A later deal funded to a new customer on the VIN of customer 21 (a trade-in resold).
     if (i === NEW_OWNER_AT) {
-      events.push({ type: 'deal.funded', rooftop: rooftop.id, at: now, data: { ...base, customer_party_id: `P-NEW-${i}`, customer: { name: 'New Owner (synthetic)', phone: `${rooftop.phone}98`, language: 'en' }, odometer: milesAt(now), sold_at: iso(now), warranty_end_date: dateOnly(warrantyEnd), warranty_end_miles: 36000, loan_end_date: null, insurance_renewal_date: null } });
+      events.push({ type: 'deal.funded', rooftop: rooftop.id, at: now, data: { ...base, customer_party_id: `P-NEW-${i}`, customer: { name: small ? 'Arjun Mehta' : 'New Owner (synthetic)', phone: `${rooftop.phone}98`, language: 'en', email: `demo-new${i}@example.test` }, odometer: milesAt(now), sold_at: iso(now), warranty_end_date: dateOnly(warrantyEnd), warranty_end_miles: 36000, loan_end_date: null, insurance_renewal_date: null } });
       scenarios.new_owner = `customer ${NEW_OWNER_AT + 1} VIN re-funded`;
     }
     // Some owners have a second car, so a customer profile shows more than one vehicle.
-    if (small && i % 3 === 1) {
+    if (small && (i === 1 || i === 5 || i === 6)) {
       const second = pick(MODELS);
       const vin2 = `SYN${String(i).padStart(4, '0')}B${Array.from({ length: 9 }, () => ALPHA[Math.floor(rnd() * ALPHA.length)]).join('')}`;
-      const sold2 = daysFrom(-(90 + Math.floor(rnd() * 400)));
+      // Owners 5 and 6 have no other scenario: their second cars sit in the offer windows (warranty ending, trade-in).
+      const sold2 = i === 5 ? addMonths(daysFrom(25), -36) : i === 6 ? addMonths(daysFrom(80), -48) : daysFrom(-(90 + Math.floor(rnd() * 400)));
       events.push({ type: 'deal.funded', rooftop: rooftop.id, at: sold2, data: {
         vin: vin2, make: second.make, model: second.model, year: sold2.getUTCFullYear(), customer_party_id: party, customer, rooftop_id: rooftop.id,
         odometer: 12, sold_at: iso(sold2), warranty_end_date: dateOnly(addMonths(sold2, 36)), warranty_end_miles: 36000,
-        loan_end_date: dateOnly(addMonths(sold2, 60)), insurance_renewal_date: null,
+        loan_end_date: dateOnly(i === 6 ? daysFrom(80) : addMonths(sold2, 60)), insurance_renewal_date: null,
       } });
       events.push({ type: 'vehicle.updated', rooftop: rooftop.id, at: daysFrom(-2), data: {
         vin: vin2, odometer: Math.round(((now.getTime() - sold2.getTime()) / (365 * DAY_MS)) * annualMiles) + 12, odometer_at: iso(daysFrom(-2)),
@@ -238,8 +240,9 @@ export async function seed(db: Db, cfg: Config, recall: RecallService, channel: 
   // A month of operation: about 60% of the initial backlog was approved and sent 5-28 days ago (no replies yet).
   // Today's queue is then realistic in size, and the cap and cadence rules have recent sends to hold new items back.
   const backlog = await all<{ id: string }>(db, `SELECT id FROM opportunities WHERE tenant_id = ? AND status = 'pending_approval' AND tier <> 'P1' ORDER BY id`, TENANT_ID);
+  // Small demo seeds keep a little more in the queue (about a third approved), so the dealer has drafts to review.
   for (const o of backlog) {
-    if (rnd() >= 0.6) continue;
+    if (rnd() >= (small ? 0.35 : 0.6)) continue;
     const r = await decide(ctx, o.id, 'approve', { id: 'u-approver', role: 'approver', tenantId: TENANT_ID }, {});
     if (!r.ok) continue;
     const sentAt = iso(daysFrom(-(5 + Math.floor(rnd() * 24))));

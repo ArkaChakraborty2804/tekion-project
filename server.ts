@@ -23,7 +23,7 @@ const dev = !process.argv.includes('--prod');
 const rt = await initRuntime(ROOT);
 // Hosted demo dataset. SEED_ON_BOOT=1 seeds an empty database. DEMO_DATA_VERSION reloads the dataset once whenever
 // it changes (bump it to reset the demo); the loaded version is remembered in core.meta, so restarts never re-seed.
-const DEMO_SIZE = 7;
+const DEMO_SIZE = 8;
 const wantVersion = process.env.DEMO_DATA_VERSION?.trim();
 const hasData = !!(await get(rt.db, 'SELECT 1 FROM tenants LIMIT 1'));
 const loaded = hasData ? (await get<{ value: string }>(rt.db, `SELECT value FROM meta WHERE key = 'demo_data_version'`).catch(() => undefined))?.value : undefined;

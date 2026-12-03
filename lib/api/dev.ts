@@ -1,4 +1,4 @@
-/** Dev tools. Return 404 unless DEV_TOOLS=1, which loadConfig only honours together with AUTH_TEST_BYPASS=1 (loopback only). */
+/** Dev tools. Return 404 unless DEV_TOOLS=1, which loadConfig honours only with AUTH_TEST_BYPASS=1 or Google sign-in in the public demo. */
 import { randomUUID } from 'node:crypto';
 import { clock, DAY_MS } from '../server/clock.ts';
 import { kick } from '../server/workers.ts';
@@ -19,8 +19,14 @@ const devOnly = (fn: Handler): Handler => (req, params) => {
   return fn(req, params);
 };
 
+/** The demo pickers are open only with AUTH_TEST_BYPASS; with Google sign-in they need a signed-in person. */
+const signedInDemo = (fn: Handler): Handler => devOnly(async (req, params) => {
+  if (!rt().cfg.authTestBypass) await staff(req, 'pii_read');
+  return fn(req, params);
+});
+
 /** Pre-sign-in picker for seeded demo identities: subs and roles only, no customer data. */
-export const devUsers = devOnly(async () => json(200, { users: await listDevUsers(rt().db) }));
+export const devUsers = signedInDemo(async () => json(200, { users: await listDevUsers(rt().db) }));
 
 export const devClock = devOnly(async (req) => {
   const p = await staff(req, 'dev');
@@ -74,7 +80,7 @@ export const devDispatch = devOnly(async (req) => {
 /* ---------- demo entry: "I'm a customer" ---------- */
 
 /** Cars a demo visitor can open as their customer. Newest first; customers created by the DMS Simulator lead. */
-export const devCustomers = devOnly(async (req) => {
+export const devCustomers = signedInDemo(async (req) => {
   const r = rt();
   if (!r.customerPagesEnabled) throw new HttpError(404, 'not found');
   const q = (new URL(req.url).searchParams.get('q') ?? '').trim().slice(0, 60);
@@ -87,7 +93,7 @@ export const devCustomers = devOnly(async (req) => {
 });
 
 /** Opens a customer's Digital Garage: issues a fresh capability link for their current car. */
-export const devCustomerGarage = devOnly(async (_req, { id }) => {
+export const devCustomerGarage = signedInDemo(async (_req, { id }) => {
   const r = rt();
   if (!r.customerPagesEnabled) throw new HttpError(404, 'not found');
   const own = await get<{ id: string; tenant_id: string }>(r.db,

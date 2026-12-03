@@ -26,6 +26,8 @@ export interface Config {
   /** Take the client IP from the first X-Forwarded-For hop (only behind a trusted proxy such as Render's). */
   trustProxy: boolean;
   oidc: { issuer: string; audience: string; jwksUrl: string };
+  /** Google OAuth client id: turns on Sign in with Google for customers and the demo dealer console. */
+  googleClientId: string;
   ai: AiConfig;
   email: EmailConfig;
   /** DMS write-back target (Mock Tekion DMS in the demo). Empty url: jobs wait in dms_outbox. */
@@ -117,11 +119,18 @@ export function loadAiConfig(env: Env): AiConfig {
   };
 }
 
+function googleClientId(env: Env): string {
+  const id = (env.GOOGLE_CLIENT_ID ?? '').trim();
+  if (id && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) throw new Error('GOOGLE_CLIENT_ID must look like 1234-abc.apps.googleusercontent.com');
+  return id;
+}
+
 export function loadConfig(env: Env = process.env): Config {
   const host = env.HOST ?? '127.0.0.1';
-  const bypass = env.AUTH_TEST_BYPASS === '1';
   const issuer = env.OIDC_ISSUER ?? '';
   const demoPublic = env.DEMO_PUBLIC === '1';
+  // In the public demo, Sign in with Google replaces the anonymous demo identities as soon as a client id is set.
+  const bypass = env.AUTH_TEST_BYPASS === '1' && !(demoPublic && !!env.GOOGLE_CLIENT_ID?.trim());
   // Non-loopback binds need real OIDC with no test bypass, or the explicit public demo mode (owner-accepted, synthetic
   // data only, hosted behind TLS with a persistent Postgres).
   const secured = !bypass && !!issuer && env.ALLOW_NON_LOOPBACK === '1';
@@ -140,10 +149,12 @@ export function loadConfig(env: Env = process.env): Config {
     hmacSecret: required(env, 'HMAC_SECRET'),
     tekionWebhookSecret: required(env, 'TEKION_WEBHOOK_SECRET'),
     authTestBypass: bypass,
-    devTools: env.DEV_TOOLS === '1' && bypass,
+    // Demo tools (time travel, customer picker) also run in the public demo once visitors sign in with Google.
+    devTools: env.DEV_TOOLS === '1' && (bypass || (demoPublic && !!env.GOOGLE_CLIENT_ID?.trim())),
     demoPublic,
     trustProxy: env.TRUST_PROXY === '1',
     oidc: { issuer, audience: env.OIDC_AUDIENCE ?? '', jwksUrl },
+    googleClientId: googleClientId(env),
     ai: loadAiConfig(env),
     email: loadEmailConfig(env),
     dms: loadDmsConfig(env),

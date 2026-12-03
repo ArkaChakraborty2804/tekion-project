@@ -16,6 +16,7 @@ import { MediaStore } from './media.ts';
 import type { Channel } from './channel.ts';
 import { BrevoEmailProvider, PreviewEmailProvider, SmtpEmailProvider } from './email.ts';
 import { OidcVerifier } from './auth.ts';
+import { googleVerifier } from './accounts.ts';
 import { createModelProvider, type ModelProvider } from './providers.ts';
 import { handleEvent, type Ctx } from './engine.ts';
 import { pump } from './events.ts';
@@ -30,6 +31,8 @@ export interface Runtime {
   ai: ModelProvider | null;
   media: MediaStore;
   verifier: OidcVerifier;
+  /** Verifies Google ID tokens at sign-in; null when GOOGLE_CLIENT_ID is not set. */
+  google: OidcVerifier | null;
   ctx: Ctx;
   /** Customer pages (reply, garage) are served on a loopback bind, or in the public demo mode. See docs/SECURITY.md. */
   customerPagesEnabled: boolean;
@@ -61,6 +64,7 @@ export async function initRuntime(root: string): Promise<Runtime> {
     root, cfg, db, recall, channel, ai,
     media: new MediaStore(dataDir, db),
     verifier: new OidcVerifier(cfg.oidc),
+    google: cfg.googleClientId ? googleVerifier(cfg.googleClientId) : null,
     ctx: { db, cfg, recall, channel, ai },
     customerPagesEnabled: LOOPBACK.has(cfg.host) || cfg.demoPublic,
   };

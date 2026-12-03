@@ -19,14 +19,16 @@ services:
         value: "1"
       - key: TRUST_PROXY
         value: "1"
-      - key: AUTH_TEST_BYPASS
+      - key: AUTH_TEST_BYPASS       # ignored once GOOGLE_CLIENT_ID is set: visitors then sign in with Google
         value: "1"
+      - key: GOOGLE_CLIENT_ID       # Google OAuth web client id (public value, but set per deployment)
+        sync: false
       - key: DEV_TOOLS
         value: "1"
       - key: SEED_ON_BOOT
         value: "1"
       - key: DEMO_DATA_VERSION      # bump to reload the small demo dataset once (wipes demo data)
-        value: "2"
+        value: "3"
       - key: RECALL_MODE
         value: mock
       - key: AI_PROVIDER
@@ -73,7 +75,7 @@ services:
       - key: TENANT_ID
         value: tenant-demo
       - key: DEMO_DATA_VERSION      # keep equal to tekorbit's value: wipes the DMS data once when bumped
-        value: "2"
+        value: "3"
       - key: TEKION_WEBHOOK_SECRET
         fromService: { type: web, name: tekorbit, envVarKey: TEKION_WEBHOOK_SECRET }
       - key: DMS_WRITEBACK_SECRET

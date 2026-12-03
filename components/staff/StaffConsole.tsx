@@ -7,7 +7,7 @@ import { Bell, CalendarDays, Clock3, Inbox, LayoutDashboard, LifeBuoy, LogOut, M
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, Staff, type Config, type Me, type StaffCtx, type Tab } from './context';
 import { cx, Logo } from '../ui/kit';
-import SignIn from './SignIn';
+import SignIn, { SESSION_IDENTITY, type Session } from './SignIn';
 import Bookings from './Bookings';
 import Overview from './Overview';
 import Queue from './Queue';
@@ -30,6 +30,7 @@ interface Counts { pending: number; p1: number }
 export default function StaffConsole() {
   const [users, setUsers] = useState<Array<{ sub: string; name: string; role: string }> | null>(null);
   const [devOff, setDevOff] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
   const [identity, setIdentity] = useState('');
   const [me, setMe] = useState<Me | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
@@ -86,15 +87,22 @@ export default function StaffConsole() {
     (async () => {
       const ok = await fetch('/healthz').then((r) => r.ok).catch(() => false);
       if (!ok) { setLive('offline'); return; }
-      const u = await fetch('/api/dev/users').then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      if (!u) { setDevOff(true); return; }
-      setUsers(u.users);
       // Returning users stay signed in; first visit (or "Switch dealer / customer", /?start) shows the start screen.
       if (new URLSearchParams(window.location.search).has('start')) {
         localStorage.removeItem('identity');
         window.history.replaceState(null, '', '/');
       }
       const saved = localStorage.getItem('identity');
+      const s = await fetch('/api/auth/session').then((r) => (r.ok ? r.json() as Promise<Session> : null)).catch(() => null);
+      setSession(s);
+      if (s?.googleClientId) {
+        // Sign in with Google: the session cookie authenticates the console; no demo identity picker.
+        if (s.account && saved === SESSION_IDENTITY) setIdentity(SESSION_IDENTITY);
+        return;
+      }
+      const u = await fetch('/api/dev/users').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!u) { setDevOff(true); return; }
+      setUsers(u.users);
       if (saved && u.users.some((x: { sub: string }) => x.sub === saved)) setIdentity(saved);
     })();
   }, []);
@@ -174,7 +182,7 @@ export default function StaffConsole() {
   const signOut = () => { localStorage.removeItem('identity'); setIdentity(''); setMe(null); };
 
   if (!identity) {
-    return <SignIn users={users} offline={live === 'offline'} devOff={devOff} onSignIn={setIdentity} />;
+    return <SignIn users={users} offline={live === 'offline'} devOff={devOff} onSignIn={setIdentity} session={session} onSession={setSession} />;
   }
 
 

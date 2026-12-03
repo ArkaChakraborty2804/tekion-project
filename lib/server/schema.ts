@@ -259,4 +259,17 @@ export const MIGRATIONS: string[] = [
     license TEXT, license_url TEXT, source_url TEXT, fetched_at TEXT NOT NULL
   );
   `,
+  // 4: people who signed in with Google, and their browser sessions (only a hash of the cookie is stored).
+  `
+  CREATE TABLE core.accounts (
+    id TEXT PRIMARY KEY, google_sub TEXT NOT NULL UNIQUE, email TEXT NOT NULL, name TEXT NOT NULL, picture TEXT,
+    demo_cars_at TEXT, created_at TEXT NOT NULL, last_login_at TEXT NOT NULL
+  );
+  CREATE INDEX accounts_email ON core.accounts (lower(email));
+  CREATE TABLE core.sessions (
+    token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES core.accounts(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+  );
+  CREATE INDEX sessions_account ON core.sessions (account_id);
+  `,
 ];
