@@ -412,6 +412,23 @@ export const auditLog: Handler = async (req) => {
   return json(200, { items: await all(rt().db, `SELECT seq, actor, action, subject, detail, created_at FROM audit_log WHERE tenant_id = ? ORDER BY seq DESC LIMIT ?`, p.tenantId, limit) });
 };
 
+/**
+ * AI ledger: every model call with its capability, model, schema validation, latency and whether the rules fallback
+ * was used. Inputs are stored only as hashes; outputs are not returned here (they can quote redacted customer text).
+ */
+export const aiLedger: Handler = async (req) => {
+  const p = await staff(req, 'audit_read');
+  const { db } = rt();
+  const since = new Date(clock.now().getTime() - 7 * DAY_MS).toISOString();
+  return json(200, {
+    summary: await all(db, `SELECT capability, COUNT(*) AS calls, COUNT(*) FILTER (WHERE validation = 'ok') AS ok,
+        COUNT(*) FILTER (WHERE used_fallback = 1) AS fallbacks, ROUND(AVG(latency_ms)) AS avg_ms, MAX(created_at) AS last_at, MAX(model) AS model
+      FROM ai_calls WHERE tenant_id = ? AND created_at >= ? GROUP BY capability ORDER BY calls DESC`, p.tenantId, since),
+    items: await all(db, `SELECT capability, prompt_id, model, validation, latency_ms, used_fallback, created_at FROM ai_calls
+      WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 100`, p.tenantId),
+  });
+};
+
 export const auditVerify: Handler = async (req) => {
   await staff(req, 'audit_read');
   return json(200, await verifyAuditChain(rt().db));
