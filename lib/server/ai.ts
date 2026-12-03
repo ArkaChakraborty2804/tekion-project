@@ -204,7 +204,7 @@ Set safety=true for any possible safety issue (smoke, fire, brakes, steering, fu
   'triage_image@1': `You are a vehicle service triage assistant looking at a customer's photo (usually a dashboard warning light or a visible fault). ${UNTRUSTED}
 Return only JSON: {"symbol": short name of the warning light or visible fault, "system": one of ${SYSTEMS.join('|')}, "urgency": "P1"|"P2"|"P3", "description": one or two plain sentences for the customer, "safety": boolean, "confidence": number 0-1}.
 Urgency: P1 = stop driving now (brake system/hydraulic warning, fire or smoke, fuel leak, steering failure, red oil pressure, overheating). P2 = book within days (check engine solid, ABS, tire pressure, battery/charging). P3 = routine (maintenance reminder, washer fluid).
-Describe only what is visible. Do not mention hazards that are absent. Do not give prices, numbers, guarantees, or tell the customer the car is safe to drive. If the image is not a vehicle, use system "other", urgency "P3", confidence 0.`,
+Describe only what is visible. Do not mention hazards that are absent. Set "safety" true only when the photo shows a hazard (a red brake, oil-pressure or temperature warning, smoke, fire, a leak or visible damage that affects driving); a car with no warning light or fault is safety false, urgency P3. Do not give prices, numbers, guarantees, or tell the customer the car is safe to drive. If the image is not a vehicle, use system "other", urgency "P3", confidence 0.`,
   'analyze_audio@1': `You are a vehicle service triage assistant listening to a customer's recording of a noise their car makes. ${UNTRUSTED}
 Classify the acoustic signature itself (not only words spoken). Return only JSON: {"sound": one of ${SOUNDS.join('|')}, "system": one of ${SYSTEMS.join('|')}, "urgency": "P1"|"P2"|"P3", "transcript": any speech in the clip or "", "description": one or two plain sentences for the customer, "safety": boolean, "confidence": number 0-1}.
 Guide: metallic grinding when braking = brakes, worn pads to metal; high squeal on braking = pad wear indicator; squeal on start/accelerating = belt; rhythmic knock rising with RPM = engine; hiss = vacuum, coolant or air leak.
@@ -344,7 +344,10 @@ function finishTriage(kind: TriageResult['kind'], ctx: TriageContext, promptId: 
 } | null): TriageResult {
   const lang = ctx.lang === 'es' ? 'es' : 'en';
   const reasons = criticalFaults(ctx.note, m?.symbol, m?.description, m?.transcript);
-  if (m?.safety) reasons.push('model_flag');
+  // A model safety flag escalates only when the model also rated the problem urgent. A flag that contradicts the
+  // model's own reading (e.g. "no visible warning lights" + safety:true) would page an advisor for nothing.
+  // Code-owned critical faults above always force P1, whatever the model says.
+  if (m?.safety && m.urgency === 'P1') reasons.push('model_flag');
   const ruleRules = classifyRules(ctx.note ?? '');
   if (ruleRules.safety) reasons.push(...ruleRules.safetyReasons.map((r) => `note:${r}`));
   const modelUrgency = m?.urgency ?? 'P2'; // unreadable media goes to a human within days, never "routine"

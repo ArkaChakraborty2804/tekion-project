@@ -44,16 +44,16 @@ export default function Dev() {
           </div>
         </Card>
         <Card className="lg:col-span-2 p-5 sm:p-6 space-y-4">
-          <CardHeader title="Simulate a customer text" subtitle="Goes through the same inbound path as SMS: STOP and safety keywords are handled by rules first" right={<MessageSquare className="w-4 h-4 text-slate-400" />} />
+          <CardHeader title="Simulate a customer message" subtitle="Goes through the same path as a reply-page message: STOP and safety keywords are handled by rules first, then the AI reads the intent" right={<MessageSquare className="w-4 h-4 text-slate-400" />} />
           <div className="flex flex-wrap items-center gap-2">
-            <input type="text" placeholder="+1555010012" aria-label="Customer phone" value={phone} onChange={(e) => setPhone(e.target.value)} className={`${input} w-44`} />
+            <input type="text" placeholder="P-0013 or phone" aria-label="Customer party id or phone" value={phone} onChange={(e) => setPhone(e.target.value)} className={`${input} w-44`} />
             <input type="text" placeholder="Reply text" aria-label="Reply text" value={text} onChange={(e) => setText(e.target.value)} className={`${input} flex-1 min-w-[220px]`} />
-            <button type="button" className={btn.primary} onClick={() => call('/api/dev/inbound', { phone, text }, 'Inbound message processed')}>Send inbound</button>
+            <button type="button" className={btn.primary} onClick={() => call('/api/dev/inbound', /^P-|^DMS-/i.test(phone) ? { partyId: phone.toUpperCase(), text } : { phone, text }, 'Customer message processed')}>Send message</button>
           </div>
           <div className="flex flex-wrap gap-2">
             {REPLIES.map((r) => <button key={r} type="button" className={btn.secondary} onClick={() => setText(r)}>{r}</button>)}
           </div>
-          <p className="text-[11px] text-slate-500">Seeded phones are the rooftop number followed by (customer index + 10), e.g. customer 30 → +1555010140. Find a customer's phone in Customer 360 (needs PII access).</p>
+          <p className="text-[11px] text-slate-500">Use the customer&apos;s party id shown in Customer 360 (for example P-0013, or DMS-… for customers created by the simulator).</p>
         </Card>
       </div>
       {out ? <Card className="p-5"><CardHeader title="Last result" className="mb-3" /><pre className="text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300 whitespace-pre-wrap max-h-80 overflow-auto">{out}</pre></Card> : null}

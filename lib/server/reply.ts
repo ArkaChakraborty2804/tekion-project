@@ -36,5 +36,5 @@ export async function openOrNewProblemCase(ctx: Ctx, link: LinkContext): Promise
     link.tenantId, link.ownershipId);
   if (existing) return existing.id;
   return caseFor(ctx, link.tenantId, link.rooftopId, link.ownershipId, link.customerId, 'problem', 'P2',
-    'Customer sent photo or audio', 'Media uploaded from the reply page. Review in the case.');
+    'Customer reported a vehicle problem', 'Sent from the Digital Garage or reply page (description, photo or sound). See the triage below.');
 }
