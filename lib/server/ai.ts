@@ -369,7 +369,9 @@ function finishTriage(kind: TriageResult['kind'], ctx: TriageContext, promptId: 
   };
 }
 
-const vehicleLine = (c: TriageContext): string => `Vehicle: ${c.year} ${c.make} ${c.model}.`;
+/** Vehicle context, plus the language the customer-facing description must be written in. */
+const vehicleLine = (c: TriageContext): string =>
+  `Vehicle: ${c.year} ${c.make} ${c.model}.${c.lang === 'es' ? ' Write "description" in Spanish.' : ''}`;
 const noteLine = (c: TriageContext): string => (c.note ? ` Customer note: <data>${redactPII(c.note).slice(0, 500)}</data>` : '');
 
 function validateTriageFields(r: Record<string, unknown>): string | null {
