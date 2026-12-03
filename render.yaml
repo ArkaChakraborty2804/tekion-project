@@ -21,8 +21,8 @@ services:
         value: "1"
       - key: AUTH_TEST_BYPASS       # ignored once GOOGLE_CLIENT_ID is set: visitors then sign in with Google
         value: "1"
-      - key: GOOGLE_CLIENT_ID       # Google OAuth web client id (public value, but set per deployment)
-        sync: false
+      - key: GOOGLE_CLIENT_ID       # Google OAuth web client id (public: it is sent to every browser; not a secret)
+        value: 784745153912-2sf51viocq84aqqs4tpbhh37i8ohd5pd.apps.googleusercontent.com
       - key: DEV_TOOLS
         value: "1"
       - key: SEED_ON_BOOT
