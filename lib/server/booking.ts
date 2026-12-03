@@ -139,7 +139,7 @@ export async function bookSlot(db: Db, link: LinkContext, input: { startsAt: str
         await run(db, `UPDATE opportunities SET status = 'expired', suppressed_by = 'booked', updated_at = ? WHERE ownership_id = ?
           AND status IN ('candidate','pending_approval') AND type IN ('D1','D1_WINBACK','D2_FOLLOWUP')`, clock.iso(), link.ownershipId);
         const body = `Your ${veh.year} ${veh.make} ${veh.model} is booked at ${roof.name} for ${local} (service bay ${bay}).`
-          + (services.length ? ` Work: ${services.join(', ')}.` : '') + ` Need to change it? Use your Digital Garage or call ${formatPhone(roof.phone)}.`;
+          + (services.length ? ` Work: ${services.join(', ')}.` : '') + ' Need to change it? Use your Digital Garage.';
         try {
           await enqueueOutbound(db, {
             tenantId: link.tenantId, rooftopId: link.rooftopId, customerId: link.customerId, ownershipId: link.ownershipId, opportunityId: null,

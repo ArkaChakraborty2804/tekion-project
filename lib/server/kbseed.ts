@@ -67,6 +67,21 @@ Regenerative braking slows the car when you lift off the accelerator, so the bra
 Recommended cold tire pressure for the Model 3 is 42 psi front and rear. ${SYN}` },
 ];
 
+const GENERAL: KbDocumentInput[] = [
+  { title: 'Owner care guide: lights, battery and electrical', sourceType: 'manual', make: null, model: null, yearFrom: null, yearTo: null, body: `
+Interior lights that flicker are most often caused by a loose bulb or connector, a worn door switch, or a weak battery. If the flicker comes with dim headlights, slow cranking or a battery warning light, have the battery and charging system tested soon.
+
+A battery usually lasts 3 to 5 years. Slow starting on cold mornings is a common early sign that it needs testing.
+
+Headlights or tail lights that stop working are usually a failed bulb or fuse. Driving at night with a failed headlight is unsafe; book a visit soon. ${SYN}` },
+  { title: 'Owner care guide: tyres, noises and vibration', sourceType: 'manual', make: null, model: null, yearFrom: null, yearTo: null, body: `
+A vibration in the steering wheel at highway speed is most often caused by wheels that are out of balance. A pull to one side usually means uneven tyre pressure or a wheel alignment issue.
+
+Check tyre pressure monthly when the tyres are cold, using the value on the label inside the driver door frame.
+
+A clunk over bumps can come from worn suspension parts and should be inspected. A rattle from under the car is often a loose heat shield. ${SYN}` },
+];
+
 const BULLETINS: KbDocumentInput[] = [
   { title: 'Service bulletin SB-CAM-21: front brake squeal at low speed', sourceType: 'bulletin', make: 'Toyota', model: 'Camry', yearFrom: 2018, yearTo: 2021, body: `
 Some Camry vehicles may have a light squeal from the front brakes at low speed in cold, damp weather. Technicians install updated pad shims during a brake inspection. The update is covered while the vehicle is under its basic coverage. ${SYN}` },
@@ -91,7 +106,7 @@ We accept major credit cards and debit cards. Prices shown in your Digital Garag
 
 /** Loads the demo knowledge base for a tenant. Returns the number of documents written. */
 export async function seedKnowledgeBase(db: Db, tenantId: string): Promise<number> {
-  const docs = [...MODELS.map((m) => scheduleDoc(m.make, m.model)), ...MANUALS, ...BULLETINS, ...FAQS];
+  const docs = [...MODELS.map((m) => scheduleDoc(m.make, m.model)), ...MANUALS, ...GENERAL, ...BULLETINS, ...FAQS];
   for (const d of docs) await upsertDocument(db, tenantId, d, 'u-admin');
   return docs.length;
 }

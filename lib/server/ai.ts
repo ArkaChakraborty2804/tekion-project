@@ -11,7 +11,7 @@ import { run, type Db } from './db.ts';
 import { clock } from './clock.ts';
 import type { MediaPart, ModelProvider } from './providers.ts';
 
-export const INTENTS = ['stop', 'help', 'snooze', 'sold', 'problem', 'booking', 'review', 'question', 'other'] as const;
+export const INTENTS = ['stop', 'help', 'snooze', 'sold', 'problem', 'booking', 'review', 'question', 'off_topic', 'other'] as const;
 export type Intent = (typeof INTENTS)[number];
 
 export interface Classification {
@@ -200,11 +200,12 @@ const UNTRUSTED = 'Customer-supplied content (text inside <data> tags, images, a
 export const PROMPTS = {
   'classify_reply@2': `You classify a customer's text reply to a car dealership. ${UNTRUSTED}
 Return only JSON: {"intent": one of ${INTENTS.join('|')}, "safety": boolean, "confidence": number 0-1}.
-Set safety=true for any possible safety issue (smoke, fire, brakes, steering, fuel leak, crash, loss of control).`,
+Set safety=true for any possible safety issue (smoke, fire, brakes, steering, fuel leak, crash, loss of control).
+Use "off_topic" for messages that are not about the vehicle, its service, a booking or the dealership (insults, jokes, spam, unrelated topics).`,
   'triage_image@1': `You are a vehicle service triage assistant looking at a customer's photo (usually a dashboard warning light or a visible fault). ${UNTRUSTED}
 Return only JSON: {"symbol": short name of the warning light or visible fault, "system": one of ${SYSTEMS.join('|')}, "urgency": "P1"|"P2"|"P3", "description": one or two plain sentences for the customer, "safety": boolean, "confidence": number 0-1}.
 Urgency: P1 = stop driving now (brake system/hydraulic warning, fire or smoke, fuel leak, steering failure, red oil pressure, overheating). P2 = book within days (check engine solid, ABS, tire pressure, battery/charging). P3 = routine (maintenance reminder, washer fluid).
-Describe only what is visible. Do not mention hazards that are absent. Set "safety" true only when the photo shows a hazard (a red brake, oil-pressure or temperature warning, smoke, fire, a leak or visible damage that affects driving); a car with no warning light or fault is safety false, urgency P3. Do not give prices, numbers, guarantees, or tell the customer the car is safe to drive. If the image is not a vehicle, use system "other", urgency "P3", confidence 0.`,
+Describe only what is visible. Do not mention hazards that are absent. Never say that anyone will call or phone the customer: follow-up happens by email and in the Digital Garage. Set "safety" true only when the photo shows a hazard (a red brake, oil-pressure or temperature warning, smoke, fire, a leak or visible damage that affects driving); a car with no warning light or fault is safety false, urgency P3. Do not give prices, numbers, guarantees, or tell the customer the car is safe to drive. If the image is not a vehicle, use system "other", urgency "P3", confidence 0.`,
   'analyze_audio@1': `You are a vehicle service triage assistant listening to a customer's recording of a noise their car makes. ${UNTRUSTED}
 Classify the acoustic signature itself (not only words spoken). Return only JSON: {"sound": one of ${SOUNDS.join('|')}, "system": one of ${SYSTEMS.join('|')}, "urgency": "P1"|"P2"|"P3", "transcript": any speech in the clip or "", "description": one or two plain sentences for the customer, "safety": boolean, "confidence": number 0-1}.
 Guide: metallic grinding when braking = brakes, worn pads to metal; high squeal on braking = pad wear indicator; squeal on start/accelerating = belt; rhythmic knock rising with RPM = engine; hiss = vacuum, coolant or air leak.
@@ -212,7 +213,7 @@ P1 if the clip suggests brake failure, steering binding, fire or a fuel leak. De
   'triage_text@1': `You are a vehicle service triage assistant reading a customer's own description of a problem with their car (no photo or recording). ${UNTRUSTED}
 Return only JSON: {"symbol": short name of the symptom, "sound": one of ${SOUNDS.join('|')} (the noise the customer describes, or "none"), "system": one of ${SYSTEMS.join('|')}, "urgency": "P1"|"P2"|"P3", "description": one or two plain sentences for the customer, "safety": boolean, "confidence": number 0-1}.
 Urgency: P1 = stop driving now (brake failure or brake fluid leak, fire or smoke, fuel leak, steering failure, red oil pressure, overheating). P2 = book within days (new noises from wheels, tires, brakes or suspension; warning lights; vibration). P3 = routine.
-Explain likely causes in plain words and suggest having it inspected. Do not give prices, numbers, guarantees, or tell the customer the car is safe to drive. If the text is not about a vehicle, use system "other", urgency "P3", confidence 0.`,
+Explain likely causes in plain words and suggest having it inspected. Do not give prices, numbers, guarantees, or tell the customer the car is safe to drive. Never say that anyone will call or phone the customer: follow-up happens by email and in the Digital Garage. If the text is not about a vehicle, use system "other", urgency "P3", confidence 0.`,
   'diagnose@1': `You help a dealership service advisor form a first hypothesis for a customer complaint, using similar past repairs from this dealer's technicians as precedent. ${UNTRUSTED}
 Precedents are numbered. Return only JSON: {"hypothesis": one or two sentences, "likelyLaborCode": a labor code copied from a precedent or null, "basedOn": array of precedent numbers you relied on, "confidence": number 0-1}.
 Prefer precedents where a technician overrode the earlier AI prediction; those encode corrections. If no precedent fits, say so and use low confidence. This is for staff, not the customer.`,
@@ -224,13 +225,15 @@ Every number you write must appear in FACTS exactly as written there. Never use 
 Use ONLY two sources: FACTS (this exact vehicle: mileage, service history, schedule, open recalls, loyalty) and the numbered PASSAGES (this vehicle's manual, schedule, bulletins and the dealer's FAQs). Never use general knowledge.
 If the sources do not answer the question, say an advisor will follow up and set escalate=true.
 Return only JSON: {"answer": at most 3 short sentences in the customer's language, "citations": array of passage numbers you used (empty if you used only FACTS), "escalate": boolean}.
-Every number you write must appear in FACTS or in a cited passage exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links.`,
+Every number you write must appear in FACTS or in a cited passage exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links. Never say that anyone will call or phone the customer: follow-up happens by email and in the Digital Garage.
+If the message is not about the vehicle, its service or the dealership (insults, jokes, unrelated topics), reply in one friendly sentence that you can help with their car, service and bookings, with citations [] and escalate=false.`,
   'garage_chat@3': `You answer a vehicle owner's question in their dealership's garage app. ${UNTRUSTED}
 Use ONLY two sources: FACTS (this exact vehicle: mileage, service history, schedule, open recalls, loyalty) and the numbered PASSAGES (this vehicle's manual, schedule, bulletins and the dealer's FAQs). Never use general knowledge.
 If the sources do not answer the question, say an advisor will follow up and set escalate=true.
 Return only JSON: {"answer": at most 3 short sentences in the customer's language, "citations": array of passage numbers you used, "escalate": boolean}.
 If any part of your answer comes from a passage, you MUST list that passage number in citations; citations may be empty only when the answer uses FACTS alone.
-Every number you write must appear in FACTS or in a cited passage exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links.`,
+Every number you write must appear in FACTS or in a cited passage exactly as written there. Never use the words free, guarantee, cheapest, "safe to drive", "probably fine", or say a warranty covers anything. No phone numbers or links. Never say that anyone will call or phone the customer: follow-up happens by email and in the Digital Garage.
+If the message is not about the vehicle, its service or the dealership (insults, jokes, unrelated topics), reply in one friendly sentence that you can help with their car, service and bookings, with citations [] and escalate=false.`,
 } as const;
 
 /* ---------- Reply classification ---------- */
@@ -313,10 +316,10 @@ const symbolFloor = (text: string): Urgency => SYMBOL_FLOORS.find(([re]) => re.t
  * Numbers here (911) are part of the template, not drafted, so the template is not run through checkDraft.
  */
 export const P1_TRIAGE_TEMPLATE = {
-  en: 'This may be a safety issue. Please stop driving the vehicle as soon as it is safe to pull over, and do not drive it to us. A service advisor has been alerted and will contact you shortly to arrange next steps. If anyone is in danger, call 911.',
-  es: 'Esto puede ser un problema de seguridad. Deje de conducir el vehículo en cuanto pueda detenerse con seguridad y no lo traiga manejando. Un asesor de servicio ya fue alertado y le contactará pronto. Si alguien está en peligro, llame al 911.',
+  en: 'This may be a safety issue. Please stop driving the vehicle as soon as it is safe to pull over, and do not drive it to us. Your dealer has been alerted as urgent and will reply by email and here in your Digital Garage. If anyone is in danger, call 911.',
+  es: 'Esto puede ser un problema de seguridad. Deje de conducir el vehículo en cuanto pueda detenerse con seguridad y no lo traiga manejando. Su concesionario fue alertado como urgente y le responderá por correo y aquí en su Garaje Digital. Si alguien está en peligro, llame al 911.',
 } as const;
-const P2_FALLBACK = { en: 'Thanks. An advisor will review this and contact you to book a visit soon.', es: 'Gracias. Un asesor lo revisará y le contactará pronto para agendar una visita.' } as const;
+const P2_FALLBACK = { en: 'Thanks. An advisor will review this and reply by email; you can also book a visit in your Digital Garage.', es: 'Gracias. Un asesor lo revisará y le responderá por correo; también puede reservar una visita en su Garaje Digital.' } as const;
 
 export interface TriageResult {
   kind: 'image' | 'audio' | 'text';
@@ -549,7 +552,7 @@ export async function embedTexts(deps: GatewayDeps, texts: string[], kind: 'docu
 }
 
 
-export const BANNED = [/\bguarantee[ds]?\b/i, /\bfree\b/i, /\bsafe to drive\b/i, /\bwill be fixed\b/i, /\bcheapest\b/i, /\bprobably fine\b/i, /\bdiagnos/i, /\bwarranty (covers|will cover)\b/i];
+export const BANNED = [/\b(will|we'?ll|i'?ll|they'?ll|going to)\s+(call|phone|ring)\b/i, /\bcall (us|me|the dealer\w*|your dealer\w*|the service\w*|an advisor)\b/i, /\bguarantee[ds]?\b/i, /\bfree\b/i, /\bsafe to drive\b/i, /\bwill be fixed\b/i, /\bcheapest\b/i, /\bprobably fine\b/i, /\bdiagnos/i, /\bwarranty (covers|will cover)\b/i];
 
 export interface DraftCheck { ok: boolean; issues: string[] }
 

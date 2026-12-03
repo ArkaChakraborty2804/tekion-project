@@ -488,7 +488,7 @@ function cmp(a: readonly number[], b: readonly number[]): number {
 /* ---------- drafting (templates with facts; numbers only from facts) ---------- */
 
 const SAFETY_TEMPLATE = (f: Record<string, string | number>) =>
-  `Safety notice from ${f.dealer}: a recall (${f.campaign}, ${f.component}) may apply to your ${f.vehicle}. Please call ${f.phone} to book the repair. The dealer will repair this at no charge. If you notice stalling, warning lights, or any unusual behavior, do not drive; call us.`;
+  `Safety notice from ${f.dealer}: a recall (${f.campaign}, ${f.component}) may apply to your ${f.vehicle}. The dealer will repair this at no charge. Book the repair in your Digital Garage. If you notice stalling, warning lights, or any unusual behavior, do not drive the vehicle and reply in your Digital Garage so an advisor can arrange next steps.`;
 
 export function draft(c: Candidate, secondaries: Candidate[], lang: 'en' | 'es' | string, first: string, rooftopPhone: string): string {
   const es = lang === 'es';

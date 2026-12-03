@@ -472,3 +472,11 @@ test('brevo: sends over HTTPS with the API key header, parsed sender and one-cli
   assert.match(String(err), /brevo responded 401/);
   assert.doesNotMatch(String(err), /xkeysib/);
 });
+
+test('guardrail: AI text may never promise a phone call (911 stays allowed)', () => {
+  assert.equal(checkDraft('A service advisor will call you about this.', '').ok, false);
+  assert.equal(checkDraft("We'll call you tomorrow.", '').ok, false);
+  assert.equal(checkDraft('Please call the dealership.', '').ok, false);
+  assert.equal(checkDraft('If anyone is in danger, call 911.', '911').ok, true);
+  assert.equal(checkDraft('An advisor will reply by email.', '').ok, true);
+});

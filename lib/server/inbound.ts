@@ -34,26 +34,28 @@ export interface InboundInput {
   source: 'reply_page' | 'garage' | 'dev_sim';
 }
 
-const SAFETY_TEMPLATE: Record<'en' | 'es', (phone: string) => string> = {
-  en: (p) => `Please do not drive the vehicle until you have spoken with us. Call ${p || 'your dealership'} now. If this is an emergency, call 911.`,
-  es: (p) => `Por favor no conduzca el vehículo hasta hablar con nosotros. Llame ahora a ${p || 'su concesionario'}. Si es una emergencia, llame al 911.`,
+const SAFETY_TEMPLATE: Record<'en' | 'es', () => string> = {
+  en: () => 'Please do not drive the vehicle. Your dealer has been alerted as urgent and will reply by email and in your Digital Garage. If this is an emergency, call 911.',
+  es: () => 'Por favor no conduzca el vehículo. Su concesionario fue alertado como urgente y le responderá por correo y en su Garaje Digital. Si es una emergencia, llame al 911.',
 };
 
 const ACK: Record<'en' | 'es', Record<string, string>> = {
   en: {
     snooze: 'Got it, we will pause reminders for now.',
-    sold: 'Thanks for letting us know. Our team will confirm with you shortly.',
-    problem: 'Thanks. A service advisor will call you about this.',
-    booking: 'Thanks. We will call you to find a time that works.',
+    sold: 'Thanks for letting us know. Our team will confirm by email.',
+    problem: 'Thanks. A service advisor will look into this and reply by email.',
+    booking: 'Thanks. You can pick a time in your Digital Garage, or an advisor will reply by email.',
+    off_topic: 'I can help with your car: service, bookings, recalls and questions about your vehicle.',
     review: 'Thank you for your feedback!',
     question: 'Thanks. A team member will reply shortly.',
     help: 'You can pause reminders, unsubscribe from the link in any email, or ask us anything here.',
   },
   es: {
     snooze: 'Entendido, pausaremos los recordatorios por ahora.',
-    sold: 'Gracias por avisarnos. Nuestro equipo se comunicará con usted pronto.',
-    problem: 'Gracias. Un asesor de servicio le llamará.',
-    booking: 'Gracias. Le llamaremos para encontrar un horario.',
+    sold: 'Gracias por avisarnos. Nuestro equipo lo confirmará por correo.',
+    problem: 'Gracias. Un asesor de servicio lo revisará y le responderá por correo.',
+    booking: 'Gracias. Puede elegir un horario en su Garaje Digital, o un asesor le responderá por correo.',
+    off_topic: 'Puedo ayudarle con su auto: servicio, citas, retiros de seguridad y preguntas sobre su vehículo.',
     review: '¡Gracias por sus comentarios!',
     question: 'Gracias. Un miembro del equipo le responderá pronto.',
     help: 'Puede pausar recordatorios, cancelar desde el enlace de cualquier correo o preguntarnos aquí.',
@@ -87,13 +89,15 @@ export async function handleInbound(ctx: Ctx, input: InboundInput, gatewayIn?: G
        ORDER BY started_at DESC LIMIT 1`, cust.id);
     const lang = langOf(cust.language);
     const rooftop = await get<{ phone: string; name: string }>(db, 'SELECT phone, name FROM rooftops WHERE id = ?', cust.rooftop_id);
-    const rooftopPhone = rooftop?.phone ?? '';
     const ownId = own?.id ?? null;
 
     // A reply from the customer resets the non-responder counter (HLD 01 §3).
     if (ownId) await run(db, `UPDATE ownerships SET unanswered_count = 0, updated_at = ? WHERE id = ?`, clock.iso(), ownId);
 
+    // Reply page and Garage answer inline: no email for every message the customer types.
+    const interactive = input.source === 'reply_page' || input.source === 'garage';
     const reply = async (text: string, purpose: string) => {
+      if (interactive) return null;
       try {
         return await enqueueOutbound(db, {
           tenantId: input.tenantId, rooftopId: cust.rooftop_id, customerId: cust.id, ownershipId: ownId, opportunityId: null, purpose, body: text,
@@ -114,9 +118,9 @@ export async function handleInbound(ctx: Ctx, input: InboundInput, gatewayIn?: G
     if (cls.safety) {
       const caseId = await caseFor(ctx, input.tenantId, cust.rooftop_id, ownId, cust.id, 'safety', 'P1',
         'Possible safety concern in customer reply', `Customer said: "${stored}"`);
-      const msg = await reply(SAFETY_TEMPLATE[lang](rooftopPhone), 'safety_recall');
+      await reply(SAFETY_TEMPLATE[lang](), 'safety_recall');
       await audit(db, input.tenantId, 'system:inbound', 'safety.flagged', caseId, { reasons: cls.safetyReasons });
-      return { status: 'processed' as const, intent: cls.intent, safety: true, caseId, reply: msg ? SAFETY_TEMPLATE[lang](rooftopPhone) : null };
+      return { status: 'processed' as const, intent: cls.intent, safety: true, caseId, reply: SAFETY_TEMPLATE[lang]() };
     }
 
     const replyText = ACK[lang][cls.intent] ?? ACK[lang].question;
@@ -159,6 +163,9 @@ export async function handleInbound(ctx: Ctx, input: InboundInput, gatewayIn?: G
         await reply(replyText, 'service');
         break;
       }
+      case 'off_topic':
+        // Not about the car or the dealership: a friendly redirect, and no work for staff.
+        break;
       default:
         caseId = await caseFor(ctx, input.tenantId, cust.rooftop_id, ownId, cust.id, 'question', 'P3', 'Customer message needs a reply', `Customer said: "${stored}"`);
         await reply(replyText, 'service');

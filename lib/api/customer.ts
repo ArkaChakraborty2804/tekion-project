@@ -62,7 +62,28 @@ export const replyMessage: Handler = async (req, { token }) => {
   if (!text || text.length > 1000) return json(422, { error: 'text required (max 1000 chars)' });
   const out = await handleInbound(r.ctx, { tenantId: link.tenantId, customerId: link.customerId, body: text, providerMsgId: `page:${link.linkId}:${randomUUID()}`, source: 'reply_page' });
   change(link.tenantId, 'inbound');
-  return json(200, out.status === 'processed' ? { ok: true, reply: out.reply, safety: out.safety } : { ok: false });
+  if (out.status !== 'processed') return json(200, { ok: false });
+  // Questions and problems get a real answer from the same guarded, grounded AI as Garage chat (vehicle facts +
+  // knowledge base, numbers checked, no promises it cannot keep). Safety, STOP, snooze, sold and off-topic messages
+  // keep their fixed replies.
+  let reply = out.reply;
+  let sources: Array<{ title: string; type: string }> = [];
+  if (!out.safety && (out.intent === 'question' || out.intent === 'problem' || out.intent === 'other')) {
+    const p = await buildPassport(r.ctx, link);
+    if (p) {
+      const gateway = makeGateway(r.db, r.ai, link.tenantId);
+      const kb = await retrievePassages(r.db, gateway, link.tenantId, { make: p.vehicle.make, model: p.vehicle.model, year: p.vehicle.year }, text);
+      const a = await garageChat(text, passportFacts(p), kb.passages, fallbackAnswer(p), gateway, p.customer.language);
+      if (a.safety) reply = a.answer;
+      // The AI could not answer from this car's sources: keep the plain "an advisor will reply" acknowledgement.
+      else if ((a.source === 'model' || a.source === 'passage') && !(a.escalate && !a.citations.length)) {
+        const followUp = out.caseId ? (p.customer.language === 'es' ? ' Un asesor también le responderá por correo.' : ' An advisor will also follow up by email.') : '';
+        reply = `${a.answer}${followUp}`;
+        sources = a.citations.map((c) => ({ title: c.title, type: kb.passages.find((x) => x.id === c.id)?.sourceType ?? 'manual' }));
+      }
+    }
+  }
+  return json(200, { ok: true, reply, safety: out.safety, sources });
 };
 
 /** Shared by the reply page and the garage: store the upload, then run AI triage on it. */

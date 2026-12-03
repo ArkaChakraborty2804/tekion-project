@@ -35,7 +35,7 @@ export default function Reply({ token }: { token: string }) {
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ msg: string; kind: '' | 'ok' | 'err' }>({ msg: '', kind: '' });
-  const [thread, setThread] = useState<Array<{ who: 'you' | 'dealer'; text: string }>>([]);
+  const [thread, setThread] = useState<Array<{ who: 'you' | 'dealer'; text: string; sources?: Array<{ title: string }> }>>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const t = T[info?.language ?? 'en'];
 
@@ -67,7 +67,7 @@ export default function Reply({ token }: { token: string }) {
       const out = await res.json();
       setStatus({ msg: t.sent, kind: 'ok' });
       setText('');
-      setThread((th) => [...th, { who: 'you', text: body }, ...(out.reply ? [{ who: 'dealer' as const, text: out.reply }] : [])]);
+      setThread((th) => [...th, { who: 'you', text: body }, ...(out.reply ? [{ who: 'dealer' as const, text: out.reply, sources: out.sources }] : [])]);
     });
   };
 
@@ -114,10 +114,11 @@ export default function Reply({ token }: { token: string }) {
             {thread.length ? (
               <Card className="p-4 space-y-2" aria-live="polite">
                 {thread.map((m, i) => (
-                  <div key={i} className={cx('flex', m.who === 'you' ? 'justify-end' : 'justify-start')}>
-                    <p className={cx('max-w-[85%] text-xs leading-relaxed px-4 py-2.5 rounded-2xl whitespace-pre-wrap', m.who === 'you' ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-slate-100 dark:bg-[#1D232F] text-slate-800 dark:text-slate-100 rounded-bl-sm')}>
+                  <div key={i} className={cx('flex flex-col', m.who === 'you' ? 'items-end' : 'items-start')}>
+                    <p className={cx('max-w-[85%] text-xs leading-relaxed px-4 py-2.5 rounded-2xl whitespace-pre-wrap', m.who === 'you' ? 'bg-[#222630] text-white rounded-br-sm' : 'bg-slate-100 dark:bg-[#1D232F] text-slate-800 dark:text-slate-100 rounded-bl-sm')}>
                       {m.who === 'dealer' ? <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">{t.dealer}</span> : null}{m.text}
                     </p>
+                    {m.sources?.length ? <p className="mt-1 max-w-[85%] text-[10px] text-slate-500">Source: {m.sources.map((x) => x.title).join(' · ')}</p> : null}
                   </div>
                 ))}
               </Card>

@@ -13,11 +13,11 @@ import { encodeWav } from './wav';
 import { Card, CardHeader, Logo, Pill, StatusText, VehicleImage, btn, cx, input, textarea, type Severity, type Tone } from '../ui/kit';
 
 const URGENCY: Record<string, { label: string; tone: Tone }> = {
-  P1: { label: 'Urgent: stop and call your dealer now', tone: 'rose' },
+  P1: { label: 'Urgent: stop driving · your dealer has been alerted', tone: 'rose' },
   P2: { label: 'Book a check soon', tone: 'amber' },
   P3: { label: 'Routine: watch and monitor', tone: 'emerald' },
 };
-const SAFETY_TEXT = 'Do not drive this vehicle. Call your dealer now. If you are in danger, call 911.';
+const SAFETY_TEXT = 'Do not drive this vehicle. Your dealer has been alerted as urgent and will reply by email and here. If you are in danger, call 911.';
 const MAX_SECONDS = 20;
 const fmt = (n: number) => Number(n).toLocaleString('en-US');
 
@@ -402,7 +402,7 @@ export default function Garage({ token }: { token: string }) {
               ) : (
                 <div className="h-full rounded-xl border border-dashed border-slate-200 dark:border-white/10 p-4 flex flex-col justify-center text-xs text-slate-500">
                   <p className="font-semibold text-slate-700 dark:text-slate-300">How this works</p>
-                  <p className="mt-1">A safety rule checks first. Brake, steering, fuel or fire problems always get an urgent alert and an advisor call; the AI can raise urgency, never lower it.</p>
+                  <p className="mt-1">A safety rule checks first. Brake, steering, fuel or fire problems always get an urgent alert to an advisor; the AI can raise urgency, never lower it.</p>
                 </div>
               )}
             </div>
@@ -535,7 +535,7 @@ function BookingPanel({ p, call, bookings, milestone, reload, token }: {
       <CardHeader title="Book a service visit" subtitle={milestone ? `${milestone.title}: ${milestone.services.join(', ')} · est. $${fmt(milestone.estCost)}` : 'Pick a time that suits you'}
         right={<Calendar className="w-4 h-4 text-blue-500" />} className="mb-4" />
       {slots === null ? <p className="text-xs text-slate-500 animate-pulse">Finding open times…</p>
-        : !slots.length ? <p className="text-xs text-slate-500">No open times in the next 10 days. Please call {p.dealer.name}.</p> : (
+        : !slots.length ? <p className="text-xs text-slate-500">No open times in the next 10 days. Send a message from the reply page and an advisor will help.</p> : (
         <>
           <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Day">
             {days.map((d) => (
