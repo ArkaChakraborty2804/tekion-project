@@ -100,7 +100,7 @@ function Customer360({ id }: { id: string }) {
           </div>
         </div>
         <div className="px-5 sm:px-6 border-t border-slate-200 dark:border-white/10 flex items-center gap-6 overflow-x-auto">
-          {([['timeline', 'Ownership timeline'], ['journey', `Journey (${d.opportunities.length})`], ['messages', `Messages (${d.messages.length})`], ['consents', `Consents (${d.consents.length})`], ['cases', `Cases (${d.cases.length})`]] as Array<[Tab, string]>).map(([t, label]) => (
+          {([['timeline', 'Ownership timeline'], ['messages', `Messages (${d.messages.length})`]] as Array<[Tab, string]>).map(([t, label]) => (
             <button key={t} type="button" onClick={() => setTab(t)}
               className={`py-3.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${tab === t ? 'border-blue-600 text-blue-600 dark:text-blue-400' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}`}>
               {label}
@@ -216,7 +216,7 @@ export default function Customers() {
 
   return (
     <div className="space-y-6">
-      <PageTitle title="Customer 360" subtitle="One ownership journey per vehicle and owner. Analysts see masked names, phones and message bodies." />
+      <PageTitle title="Customers" subtitle="One ownership journey per car and owner: what happened, what is coming, and every message sent." />
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <Card className="xl:col-span-4 overflow-hidden">
           <div className="p-4 border-b border-slate-100 dark:border-white/5 space-y-3">
@@ -225,7 +225,6 @@ export default function Customers() {
               <input type="search" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void go(q); }}
                 placeholder="Search name or party id (P-0003)…" aria-label="Search customers" className={`${input} w-full pl-8`} />
             </div>
-            <Segmented label="Language" value={scope} onChange={setScope} options={[{ id: 'all', label: `All ${items.length}` }, { id: 'es', label: 'Spanish' }]} />
           </div>
           <ul className="max-h-[640px] overflow-y-auto divide-y divide-slate-100 dark:divide-white/5">
             {shown.map((c) => (

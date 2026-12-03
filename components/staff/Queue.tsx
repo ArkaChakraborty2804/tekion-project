@@ -105,13 +105,11 @@ function QueueCard({ it }: { it: Item }) {
             <span className="text-sm font-semibold font-display text-slate-900 dark:text-white">{OPP_LABEL[it.type] ?? it.type}</span>
             {bundle.map((b) => <Pill key={b} tone="violet">+ {OPP_LABEL[b] ?? b}</Pill>)}
             <span className="text-xs text-slate-500 dark:text-slate-400">{it.full_name ?? 'Customer (masked)'}</span>
-            <span className="ml-auto text-[11px] font-mono-tabular text-slate-400">score {Math.round(it.score)}</span>
           </div>
 
           <p className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
             <Lightbulb className="w-3.5 h-3.5 mt-0.5 text-amber-500 shrink-0" aria-hidden="true" /><span><strong className="font-semibold">Why now:</strong> {it.reason}</span>
           </p>
-          <Facts f={f} />
 
           <div className="rounded-xl bg-slate-50 dark:bg-[#0A0C10] border border-slate-100 dark:border-white/5 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -153,7 +151,7 @@ function QueueCard({ it }: { it: Item }) {
             ) : <span className="text-xs text-slate-500">Read-only role: approvals need an approver, advisor, manager or admin.</span>}
             <span className="ml-auto flex items-center gap-4">
               {it.type === 'D1' || it.type === 'D1_WINBACK' || f.milestone ? <Precedents id={it.id} /> : null}
-              <button type="button" className={btn.ghost} onClick={() => navigate('customers', { customerId: it.customer_id })}><Users className="w-3.5 h-3.5" />Customer 360</button>
+              <button type="button" className={btn.ghost} onClick={() => navigate('customers', { customerId: it.customer_id })}><Users className="w-3.5 h-3.5" />Customer</button>
             </span>
           </div>
         </div>

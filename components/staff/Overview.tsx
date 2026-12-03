@@ -81,18 +81,12 @@ export default function Overview() {
         <Kpi label="Messages sent · 7 days" value={d.sent7d} icon={MessageSquare} badgeTone="emerald" badge={`${d.inbound7d} replies`}
           note={`${d.optedOut} customers opted out of marketing`} />
         <Kpi label="Service revenue at risk" value={money(churn.revenueAtRisk)} icon={TrendingDown} badgeTone="rose" badge={`${churn.counts.HIGH} high risk`}
-          note={`Win-backs: ${churn.winbackPipeline.pending} pending · ${churn.winbackPipeline.sent} sent`} onClick={() => navigate('insights')} />
+          note={`Win-back offers: ${churn.winbackPipeline.pending} pending · ${churn.winbackPipeline.sent} sent`} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <Card className="lg:col-span-7 p-5 sm:p-6">
-          <CardHeader title="Journey activity" subtitle="Outbound messages per day, after bundling, consent and frequency rules" className="mb-4"
-            right={<span className="text-xs font-mono-tabular text-blue-600 dark:text-blue-400 font-semibold">From signed DMS events</span>} />
-          <ActivityChart daily={d.daily} />
-        </Card>
-
         {top ? (
-          <Card className="lg:col-span-5 p-5 sm:p-6 flex flex-col justify-between">
+          <Card className="lg:col-span-6 p-5 sm:p-6 flex flex-col justify-between">
             <CardHeader title="Next best action" subtitle={`${top.rooftop_name} · ${OPP_LABEL[top.type] ?? top.type}`}
               right={<button type="button" onClick={() => navigate('queue')} className={btn.primary}><span>Review</span><ArrowUpRight className="w-3.5 h-3.5" /></button>} />
             <div className="relative mt-4 rounded-xl overflow-hidden aspect-[16/9] bg-slate-50 dark:bg-[#0A0C10] border border-slate-100 dark:border-white/5">
@@ -105,16 +99,11 @@ export default function Overview() {
             <p className="mt-3 text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{top.reason}</p>
             <div className="mt-3 pt-3 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-xs">
               <span className="text-slate-500 dark:text-slate-400">{top.full_name ?? 'Customer (masked)'}</span>
-              <button type="button" className={btn.ghost} onClick={() => navigate('customers', { customerId: top.customer_id })}>Open Customer 360 →</button>
+              <button type="button" className={btn.ghost} onClick={() => navigate('customers', { customerId: top.customer_id })}>Open customer →</button>
             </div>
           </Card>
         ) : null}
-      </div>
-
-      <AutonomyPanel data={autonomy} />
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card className="lg:col-span-5 p-5 sm:p-6">
+        <Card className="lg:col-span-6 p-5 sm:p-6">
           <CardHeader title="Contact policy at work" subtitle="Messages held back right now: consent, one shared monthly budget, cadence, quiet hours" className="mb-4"
             right={<ShieldCheck className="w-4 h-4 text-emerald-500" aria-hidden="true" />} />
           <div className="flex items-baseline gap-2 mb-4">
@@ -136,20 +125,10 @@ export default function Overview() {
           </ul>
         </Card>
 
-        <Card className="lg:col-span-7 overflow-hidden">
-          <div className="p-5 border-b border-slate-100 dark:border-white/5">
-            <CardHeader title="Approval queue mix" subtitle="What the engine wants to say next, and why"
-              right={<Segmented label="Group by" value={mix} onChange={setMix} options={[{ id: 'type', label: 'By journey step' }, { id: 'tier', label: 'By priority' }]} />} />
-          </div>
-          <DataTable head={[mix === 'type' ? 'Journey step' : 'Priority', 'Pending', 'Share']} align={['left', 'right', 'left']}
-            rows={groups.map(([k, n]) => [
-              <span key="k" className="font-semibold text-slate-900 dark:text-white">{k}</span>,
-              <span key="n" className="font-mono-tabular font-semibold">{n}</span>,
-              <div key="b" className="h-1.5 w-40 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden"><div className="h-full bg-blue-500" style={{ width: `${(n / Math.max(1, pending.length)) * 100}%` }} /></div>,
-            ])}
-            empty="Nothing waiting for approval." />
-        </Card>
       </div>
+
+      <AutonomyPanel data={autonomy} />
+
     </div>
   );
 }
@@ -164,7 +143,8 @@ const REASON: Record<string, string> = {
 
 /** Earned autonomy: which message types send themselves, which are earning it, and which always need an advisor. */
 function AutonomyPanel({ data }: { data: { enabled: boolean; warmup: number; items: AutonomyItem[] } }) {
-  const items = [...data.items].sort((a, b) => Number(b.eligible) - Number(a.eligible) || b.approvals - a.approvals);
+  const items = data.items.filter((i) => i.eligible).sort((a, b) => b.approvals - a.approvals);
+  const advisorOnly = data.items.filter((i) => !i.eligible).map((i) => OPP_LABEL[i.type] ?? i.type);
   const auto30 = items.reduce((a, i) => a + i.last30d.auto, 0);
   const human30 = items.reduce((a, i) => a + i.last30d.advisor, 0);
   return (
@@ -178,7 +158,8 @@ function AutonomyPanel({ data }: { data: { enabled: boolean; warmup: number; ite
           <div className="flex items-center gap-3"><UserCheck className="w-5 h-5 text-slate-400" aria-hidden="true" />
             <div><p className="text-2xl font-bold font-display tabular-nums text-slate-900 dark:text-white">{human30}</p><p className="text-xs text-slate-500 dark:text-slate-400">approved by an advisor · 30 days</p></div></div>
         </div>
-        <ul className="lg:col-span-8 grid sm:grid-cols-2 gap-2.5">
+        <div className="lg:col-span-8 space-y-3">
+        <ul className="grid sm:grid-cols-3 gap-2.5">
           {items.map((i) => (
             <li key={i.type} className="rounded-lg border border-slate-200 dark:border-white/10 p-3">
               <div className="flex items-center justify-between gap-2">
@@ -196,6 +177,8 @@ function AutonomyPanel({ data }: { data: { enabled: boolean; warmup: number; ite
             </li>
           ))}
         </ul>
+        {advisorOnly.length ? <p className="text-xs text-slate-500 dark:text-slate-400"><strong className="text-slate-700 dark:text-slate-200">Always an advisor:</strong> {advisorOnly.join(' · ')}</p> : null}
+        </div>
       </div>
     </Card>
   );

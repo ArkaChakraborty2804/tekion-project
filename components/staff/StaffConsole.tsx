@@ -3,39 +3,27 @@
  * Staff console shell (TekOrbit design): left sidebar navigation with live counts, top bar with breadcrumb, live-sync
  * status and the safety bell, identity picker (dev identities on loopback) and theme toggle in the sidebar footer.
  */
-import {
-  Bell, BookOpen, CalendarDays, FlaskConical, Inbox, LayoutDashboard, LifeBuoy, LogOut, Menu, Moon, RefreshCw, ScrollText,
-  SlidersHorizontal, Sun, TrendingDown, Users, X, type LucideIcon,
-} from 'lucide-react';
+import { Bell, CalendarDays, Clock3, Inbox, LayoutDashboard, LifeBuoy, LogOut, Menu, Moon, Sun, Users, X, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, Staff, type Config, type Me, type StaffCtx, type Tab } from './context';
-import { btn, cx, Logo } from '../ui/kit';
+import { cx, Logo } from '../ui/kit';
 import SignIn from './SignIn';
 import Bookings from './Bookings';
-import Knowledge from './Knowledge';
 import Overview from './Overview';
 import Queue from './Queue';
 import Cases from './Cases';
 import Customers from './Customers';
-import Analytics from './Analytics';
-import Rules from './Rules';
-import Audit from './Audit';
-import Dev from './Dev';
 
+/** The demo shows five screens; other views (analytics, rules, audit, dev) stay in the codebase but off the menu. */
 const NAV: Array<{ id: Tab; label: string; Icon: LucideIcon; View: () => React.JSX.Element }> = [
-  { id: 'overview', label: 'Executive Overview', Icon: LayoutDashboard, View: Overview },
-  { id: 'queue', label: 'Approval Queue', Icon: Inbox, View: Queue },
-  { id: 'cases', label: 'Cases & Safety', Icon: LifeBuoy, View: Cases },
-  { id: 'bookings', label: 'Service Calendar', Icon: CalendarDays, View: Bookings },
-  { id: 'customers', label: 'Customer 360', Icon: Users, View: Customers },
-  { id: 'insights', label: 'Churn & Closed Loop', Icon: TrendingDown, View: Analytics },
-  { id: 'knowledge', label: 'Knowledge Base', Icon: BookOpen, View: Knowledge },
-  { id: 'rules', label: 'Journey Rules', Icon: SlidersHorizontal, View: Rules },
-  { id: 'audit', label: 'Audit & Governance', Icon: ScrollText, View: Audit },
-  { id: 'dev', label: 'Demo Controls', Icon: FlaskConical, View: Dev },
+  { id: 'overview', label: 'Overview', Icon: LayoutDashboard, View: Overview },
+  { id: 'queue', label: 'Approvals', Icon: Inbox, View: Queue },
+  { id: 'cases', label: 'Safety & Cases', Icon: LifeBuoy, View: Cases },
+  { id: 'bookings', label: 'Bookings', Icon: CalendarDays, View: Bookings },
+  { id: 'customers', label: 'Customers', Icon: Users, View: Customers },
 ];
 /** These views hold user input; background changes must not reload them. */
-const INPUT_TABS: Tab[] = ['customers', 'rules', 'dev', 'knowledge'];
+const INPUT_TABS: Tab[] = ['customers'];
 
 interface Counts { pending: number; p1: number }
 
@@ -179,7 +167,7 @@ export default function StaffConsole() {
     api: (path, opts) => callApi(identity, path, opts),
   } : null), [identity, me, config, version, refresh, toast, navigate, focusCustomerId]);
 
-  const nav = NAV.filter((n) => n.id !== 'dev' || config?.devTools);
+  const nav = NAV;
   const current = NAV.find((n) => n.id === tab) ?? NAV[0];
   const View = current.View;
 
@@ -189,13 +177,6 @@ export default function StaffConsole() {
     return <SignIn users={users} offline={live === 'offline'} devOff={devOff} onSignIn={setIdentity} />;
   }
 
-  const scan = async () => {
-    try {
-      const r = await callApi(identity, '/api/dev/scan', { method: 'POST', body: {} });
-      toast(`Engine run: ${r.evaluated} ownerships evaluated, ${r.pumped.processed} events processed`);
-      refresh();
-    } catch (e) { toast((e as Error).message, true); }
-  };
 
   return (
     <div className="min-h-screen flex">
@@ -271,11 +252,7 @@ export default function StaffConsole() {
             </div>
           </div>
           <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-white/10">
-              <span className={cx('w-1.5 h-1.5 rounded-full', live === 'live' ? 'bg-emerald-500 animate-pulse' : live === 'connecting' ? 'bg-amber-500' : 'bg-rose-500')} />
-              {live === 'live' ? 'Live · Tekion events streaming' : live === 'connecting' ? 'Connecting…' : 'Offline'}
-              {config?.ai?.active ? <span className="text-slate-400">· AI {config.ai.active} {config.ai.textModel}</span> : <span className="text-slate-400">· AI off (rules only)</span>}
-            </span>
+            {config?.devTools && me?.can.includes('dev') ? <DemoTime offsetMs={Number(config.clockOffsetMs ?? 0)} identity={identity} toast={toast} onChange={refresh} /> : null}
             <button type="button" onClick={() => navigate('cases')} aria-label={`Open cases (${counts.p1} open P1)`}
               className="relative w-10 h-10 flex items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer">
               <Bell className="w-4 h-4" />
@@ -283,9 +260,6 @@ export default function StaffConsole() {
                 <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white font-mono-tabular text-[10px] font-semibold flex items-center justify-center">{counts.p1}</span>
               ) : null}
             </button>
-            {config?.devTools && me?.can.includes('dev') ? (
-              <button type="button" onClick={scan} className={btn.primary}><RefreshCw className="w-3.5 h-3.5" aria-hidden="true" /><span>Run engine</span></button>
-            ) : null}
           </div>
         </header>
 
@@ -301,6 +275,44 @@ export default function StaffConsole() {
           toastMsg.show ? 'opacity-100' : 'opacity-0 pointer-events-none')}>
         {toastMsg.msg}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Demo time: jump the server clock so a held message (quiet hours) or a due date arrives now. Replaces the Demo
+ * Controls page in the menu.
+ */
+function DemoTime({ offsetMs, identity, toast, onChange }: { offsetMs: number; identity: string; toast: (m: string, e?: boolean) => void; onChange: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [offset, setOffset] = useState(offsetMs);
+  const hours = Math.round(offset / 3600_000);
+  const set = async (days: number, label: string) => {
+    try {
+      const r = await callApi(identity, '/api/dev/clock', { method: 'POST', body: { offsetDays: days } });
+      setOffset(r.offsetMs);
+      toast(label);
+      setOpen(false);
+      onChange();
+    } catch (e) { toast((e as Error).message, true); }
+  };
+  return (
+    <div className="relative">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
+        className="h-10 px-3 inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer">
+        <Clock3 className="w-4 h-4 text-blue-500" aria-hidden="true" />{hours ? `Demo time +${hours} h` : 'Demo time: now'}
+      </button>
+      {open ? (
+        <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14181F] shadow-2xl p-2 z-40">
+          <p className="px-2 py-1.5 text-[11px] text-slate-500">Move time forward to release messages held overnight or to make services come due.</p>
+          {[[0.5, '+12 hours'], [1, '+1 day'], [30, '+30 days']].map(([d, l]) => (
+            <button key={String(l)} type="button" onClick={() => void set(offset / 86_400_000 + Number(d), `Clock moved ${l}`)}
+              className="w-full text-left px-2 py-2 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer">{l}</button>
+          ))}
+          <button type="button" onClick={() => void set(0, 'Clock back to now')}
+            className="w-full text-left px-2 py-2 rounded-lg text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer">Back to now</button>
+        </div>
+      ) : null}
     </div>
   );
 }

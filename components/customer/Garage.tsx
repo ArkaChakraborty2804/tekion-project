@@ -327,10 +327,9 @@ export default function Garage({ token }: { token: string }) {
                   <StatusText severity={health} label={p.recalls.length ? `${p.recalls.length} open recall · please book` : next?.status === 'overdue' ? 'Service overdue' : next?.status === 'due' ? 'Service due' : 'Healthy · no action required'} />
                 </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-slate-200 dark:border-white/10">
+              <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-200 dark:border-white/10">
                 {[
                   ['Odometer', p.vehicle.odometer != null ? `${fmt(p.vehicle.odometer)} mi` : '—', p.vehicle.odometerEstimated ? 'estimated' : ''],
-                  ['Loyalty', `${L.tier}`, `${fmt(L.points)} pts`],
                   ['Next service', next ? `${fmt(next.mileage / 1000)}k` : '—', next ? `est. $${fmt(next.estCost)}` : ''],
                   ['Warranty', p.vehicle.warrantyEnd ?? '—', p.vehicle.warrantyEnd && p.vehicle.warrantyEnd < new Date().toISOString().slice(0, 10) ? 'ended' : 'basic'],
                 ].map(([k, v, sub]) => (
@@ -363,19 +362,7 @@ export default function Garage({ token }: { token: string }) {
         <TimelineRuler p={p} onBook={book} booked={bookings.some((b) => b.status === 'confirmed' && b.starts_at > new Date().toISOString())} />
         <BookingPanel p={p} call={call} bookings={bookings} milestone={bookFor ?? next} reload={() => { void loadBookings(); void loadNotes(); void loadPassport(); }} token={token} />
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card className="p-5 sm:p-6">
-            <CardHeader title="Loyalty" subtitle="Points for every visit and every month you own your car" right={<Award className="w-4 h-4 text-amber-500" />} className="mb-4" />
-            <div className="flex items-baseline justify-between">
-              <span className="text-2xl font-bold font-display text-slate-900 dark:text-white">{L.tier}</span>
-              <span className="font-mono-tabular text-sm text-slate-500">{fmt(L.points)} pts</span>
-            </div>
-            <div className="mt-3 h-2 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden"><div className="h-full bg-amber-500" style={{ width: `${tierProgress * 100}%` }} /></div>
-            <p className="mt-1.5 text-[11px] text-slate-500">{L.nextTier ? `${fmt(L.pointsToNext)} points to ${L.nextTier}` : 'Top tier reached'} · {L.visits} visits · {L.tenureMonths} months</p>
-            <ul className="mt-4 space-y-1.5">
-              {L.perks.map((x: string) => <li key={x} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />{x}</li>)}
-            </ul>
-          </Card>
+        <div>
           <Card className="p-5 sm:p-6">
             <CardHeader title="Trade-in window" subtitle="When your car is worth the most to trade" right={<CircleDollarSign className="w-4 h-4 text-emerald-500" />} className="mb-4" />
             <p className="text-2xl font-bold font-display text-slate-900 dark:text-white">{p.equityPeak.passed ? 'Now' : p.equityPeak.date}</p>
