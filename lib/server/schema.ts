@@ -248,9 +248,12 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX vector_entries_hnsw ON knowledge.vector_entries USING hnsw (embedding vector_cosine_ops);
   CREATE INDEX vector_entries_vehicle ON knowledge.vector_entries (tenant_id, collection, model, make, vehicle_model);
   `,
-  // 2: operational markers, cached vehicle photos, signed-in accounts and their sessions.
+  // 2: operational markers.
   `
   CREATE TABLE core.meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `,
+  // 3: cached car-model photos (Wikimedia Commons).
+  `
   CREATE TABLE core.vehicle_images (
     key TEXT PRIMARY KEY, found BOOLEAN NOT NULL, content_type TEXT, bytes BYTEA, title TEXT, artist TEXT,
     license TEXT, license_url TEXT, source_url TEXT, fetched_at TEXT NOT NULL
