@@ -101,7 +101,11 @@ export default function StaffConsole() {
       const u = await fetch('/api/dev/users').then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (!u) { setDevOff(true); return; }
       setUsers(u.users);
-      // Returning users stay signed in; first visit shows the sign-in screen.
+      // Returning users stay signed in; first visit (or "Switch dealer / customer", /?start) shows the start screen.
+      if (new URLSearchParams(window.location.search).has('start')) {
+        localStorage.removeItem('identity');
+        window.history.replaceState(null, '', '/');
+      }
       const saved = localStorage.getItem('identity');
       if (saved && u.users.some((x: { sub: string }) => x.sub === saved)) setIdentity(saved);
     })();
@@ -178,7 +182,6 @@ export default function StaffConsole() {
   const nav = NAV.filter((n) => n.id !== 'dev' || config?.devTools);
   const current = NAV.find((n) => n.id === tab) ?? NAV[0];
   const View = current.View;
-  const user = users?.find((u) => u.sub === identity);
 
   const signOut = () => { localStorage.removeItem('identity'); setIdentity(''); setMe(null); };
 
@@ -236,15 +239,13 @@ export default function StaffConsole() {
         <div className="p-4 border-t border-slate-200 dark:border-white/10 space-y-3">
           <div className="flex items-center gap-3">
             <span className="w-9 h-9 shrink-0 rounded-full bg-[#00C3B4] text-[#0A0C10] flex items-center justify-center text-xs font-bold" aria-hidden="true">
-              {(user?.name ?? '?').split(' ').filter((w) => w !== 'Demo').map((w) => w[0]).join('').slice(0, 2)}
+              DT
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">{user?.name ?? 'Signed in'}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {me ? `${me.role.replace('_', ' ')} · ${me.rooftopIds.includes('*') ? 'all rooftops' : `${me.rooftopIds.length} rooftop(s)`}` : authError ?? '…'}
-              </p>
+              <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">Dealer team</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{authError ?? 'Riverside Toyota · Lakeside Honda'}</p>
             </div>
-            <button type="button" onClick={signOut} aria-label="Sign out" title="Sign out"
+            <button type="button" onClick={signOut} aria-label="Back to start" title="Back to start (dealer or customer)"
               className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer">
               <LogOut className="w-4 h-4" />
             </button>
@@ -264,7 +265,7 @@ export default function StaffConsole() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline whitespace-nowrap">{user?.name ?? 'Staff'}</span>
+              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline whitespace-nowrap">Dealer</span>
               <span className="text-slate-400 hidden sm:inline" aria-hidden="true">/</span>
               <h1 className="font-semibold font-display text-slate-900 dark:text-white truncate">{current.label}</h1>
             </div>

@@ -6,12 +6,12 @@ import DemoBanner from '@/components/ui/DemoBanner';
 import { demoPublic } from '@/lib/server/pages';
 
 export const metadata: Metadata = { title: 'Reply to your dealer', robots: { index: false, follow: false } };
-export const viewport: Viewport = { width: 'device-width', initialScale: 1, themeColor: '#0A0C10' };
+export const viewport: Viewport = { width: 'device-width', initialScale: 1, themeColor: '#FFFFFF' };
 
 export default function ReplyLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`dark ${fontVars}`}>
-      <body className="antialiased bg-[#FBF9F9] dark:bg-[#0A0C10] text-slate-900 dark:text-slate-100 selection:bg-blue-600/30">{demoPublic() ? <DemoBanner /> : null}{children}</body>
+    <html lang="en" className={fontVars}>
+      <body className="antialiased bg-[#F4F7F7] text-slate-900 selection:bg-[#00C3B4]/30">{demoPublic() ? <DemoBanner /> : null}{children}</body>
     </html>
   );
 }

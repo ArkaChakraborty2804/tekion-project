@@ -2,7 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { clock, DAY_MS } from '../server/clock.ts';
 import { kick } from '../server/workers.ts';
-import { get } from '../server/db.ts';
+import { all, get } from '../server/db.ts';
+import { createCapabilityLink } from '../server/links.ts';
 import { audit } from '../server/audit.ts';
 import { listDevUsers } from '../server/auth.ts';
 import { change } from '../server/bus.ts';
@@ -68,4 +69,30 @@ export const devDispatch = devOnly(async (req) => {
   await staff(req, 'dev');
   const r = rt();
   return json(200, await dispatchQueued(r.db, r.channel));
+});
+
+/* ---------- demo entry: "I'm a customer" ---------- */
+
+/** Cars a demo visitor can open as their customer. Newest first; customers created by the DMS Simulator lead. */
+export const devCustomers = devOnly(async (req) => {
+  const r = rt();
+  if (!r.customerPagesEnabled) throw new HttpError(404, 'not found');
+  const q = (new URL(req.url).searchParams.get('q') ?? '').trim().slice(0, 60);
+  const items = await all<{ customer_id: string; full_name: string; year: number; make: string; model: string; rooftop: string; party_id: string; started_at: string }>(r.db,
+    `SELECT c.id AS customer_id, c.full_name, v.year, v.make, v.model, rf.name AS rooftop, c.party_id, o.started_at
+     FROM ownerships o JOIN customers c ON c.id = o.customer_id JOIN vehicles v ON v.vin = o.vin JOIN rooftops rf ON rf.id = o.rooftop_id
+     WHERE o.state IN ('active','snoozed','dormant') ${q ? 'AND (c.full_name ILIKE ? OR v.model ILIKE ? OR v.make ILIKE ?)' : ''}
+     ORDER BY (c.party_id LIKE 'DMS-%') DESC, c.created_at DESC LIMIT 24`, ...(q ? [`%${q}%`, `%${q}%`, `%${q}%`] : []));
+  return json(200, { items });
+});
+
+/** Opens a customer's Digital Garage: issues a fresh capability link for their current car. */
+export const devCustomerGarage = devOnly(async (_req, { id }) => {
+  const r = rt();
+  if (!r.customerPagesEnabled) throw new HttpError(404, 'not found');
+  const own = await get<{ id: string; tenant_id: string }>(r.db,
+    `SELECT id, tenant_id FROM ownerships WHERE customer_id = ? AND state IN ('active','snoozed','dormant') ORDER BY started_at DESC LIMIT 1`, id);
+  if (!own) return json(404, { error: 'no current car for this customer' });
+  const link = await createCapabilityLink(r.db, own.tenant_id, own.id);
+  return json(200, { garageUrl: `/garage/${link.token}` });
 });
